@@ -1,4 +1,4 @@
-"""Run the SNLTCP host daemon: python3 -m host --help."""
+"""Run SNLTCP with snltcp_config.json: python3 snltcp_serial."""
 import argparse
 import json
 from pathlib import Path
@@ -6,10 +6,21 @@ import sys
 
 from .dispatcher import Dispatcher, serve
 from .config import load_config, serial_settings, validate
+from . import __version__
+
+
+def banner():
+    print(f'SNLTCP daemon {__version__}  BSD 2-clause\nCopyright 2026 Steve Jennen',
+          file=sys.stderr, flush=True)
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', action='version', version=f'SNLTCP daemon {__version__}')
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument('--port', help='serial device, e.g. /dev/ttyACM0')
     transport.add_argument('--stdio', action='store_true', help='binary framed stdin/stdout harness')
@@ -19,6 +30,11 @@ def main(argv=None):
     parser.add_argument('--baud', type=int)
     parser.add_argument('--stop-bits', type=float, choices=(1, 1.5, 2))
     parser.add_argument('--rtscts', action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument('--trace', action=argparse.BooleanOptionalAction, default=None,
+                        help='log frame exchanges and rejected frames')
+    parser.add_argument('--channel_stats', '--channel-stats', dest='channel_stats',
+                        action=argparse.BooleanOptionalAction, default=None,
+                        help='log channel opens/closes, active/peak counts and shutdown summary')
     args = parser.parse_args(argv)
     try:
         config_path = args.config
@@ -35,7 +51,8 @@ def main(argv=None):
             overrides[number] = path
         config['drives'] = dict(config.get('drives', {}), **overrides)
         for option, field in [('port', 'serial_port'), ('baud', 'baud_rate'),
-                              ('stop_bits', 'stop_bits'), ('rtscts', 'rtscts')]:
+                              ('stop_bits', 'stop_bits'), ('rtscts', 'rtscts'),
+                              ('trace', 'trace'), ('channel_stats', 'channel_stats')]:
             value = getattr(args, option)
             if value is not None:
                 config[field] = value
@@ -45,6 +62,7 @@ def main(argv=None):
             return 0
         drives = config['drives']
         if args.stdio:
+            banner()
             class StandardPort:
                 read = staticmethod(sys.stdin.buffer.read)
 
@@ -53,14 +71,17 @@ def main(argv=None):
                     count = sys.stdout.buffer.write(data)
                     sys.stdout.buffer.flush()
                     return count
-            serve(StandardPort(), Dispatcher(drives))
+            serve(StandardPort(), Dispatcher(drives, channel_stats=log if config['channel_stats'] else None),
+                  trace=log if config['trace'] else None)
         else:
             try:
                 import serial
             except ImportError:
                 parser.error('serial mode requires: python3 -m pip install -r host/requirements.txt')
             with serial.Serial(**serial_settings(config)) as port:
-                serve(port, Dispatcher(drives))
+                banner()
+                serve(port, Dispatcher(drives, channel_stats=log if config['channel_stats'] else None),
+                      trace=log if config['trace'] else None)
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError) as error:

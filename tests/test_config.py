@@ -64,7 +64,8 @@ class ConfigTests(unittest.TestCase):
 
     def test_bad_config_rejected_before_serial_open(self):
         for change in [dict(baud_rate=True), dict(baud_rate=0), dict(stop_bits=True),
-                       dict(stop_bits=3), dict(rtscts='false'), dict(serial_port=''),
+                       dict(stop_bits=3), dict(rtscts='false'), dict(trace='false'),
+                       dict(channel_stats=1), dict(serial_port=''),
                        dict(drives=[]), dict(drives={}), dict(drives={'9': './drive1'}),
                        dict(drives={'1': './missing'}), dict(drives={'1': None})]:
             with self.subTest(change=change):
@@ -85,5 +86,35 @@ class ConfigTests(unittest.TestCase):
     def test_existing_snl_extra_keys_are_not_interpreted_as_new_features(self):
         self.write_config(reply_delay_ms=0, inter_byte_delay_ms=0, trace=False, channel_stats=True)
         config = validate(load_config(self.path))
-        self.assertNotIn('trace', config)
-        self.assertNotIn('channel_stats', config)
+        self.assertFalse(config['trace'])
+        self.assertTrue(config['channel_stats'])
+        self.assertNotIn('reply_delay_ms', config)
+
+    def test_diagnostic_flags_override_json(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(main(['--config', str(self.path), '--check-config',
+                                   '--trace', '--channel_stats']), 0)
+        config = json.loads(output.getvalue())
+        self.assertTrue(config['trace'])
+        self.assertTrue(config['channel_stats'])
+
+    def test_launcher_without_options_uses_config_and_prints_version(self):
+        import runpy
+        import sys
+        launcher = Path(__file__).resolve().parents[1] / 'snltcp_serial'
+        serial = SimpleNamespace(Serial=MagicMock())
+        previous = Path.cwd()
+        error_output = io.StringIO()
+        try:
+            os.chdir(self.root)
+            with patch.dict('sys.modules', {'serial': serial}), patch.object(sys, 'argv', ['snltcp_serial']), \
+                    patch('host.__main__.serve') as serve, contextlib.redirect_stderr(error_output):
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(launcher), run_name='__main__')
+                self.assertEqual(result.exception.code, 0)
+                serve.call_args.args[1].close()
+        finally:
+            os.chdir(previous)
+        self.assertIn('SNLTCP daemon 0.1.2  BSD 2-clause', error_output.getvalue())
+        serial.Serial.assert_called_once()

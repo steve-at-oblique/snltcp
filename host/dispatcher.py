@@ -11,21 +11,56 @@ OK, PENDING, EOF, BAD_REQUEST, IO_ERROR, QDOS_ERROR = range(6)
 
 
 class Dispatcher:
-    def __init__(self, drives):
+    def __init__(self, drives, channel_stats=None):
         self.files = files.SessionPool(drives, statistics=False)
         self.sockets = Backend()
         self.epoch = secrets.token_bytes(8)
+        self.channel_stats = channel_stats
+        self.statistics = {name: dict(opens=0, closes=0, peak=0, rejected=0)
+                           for name in ('files', 'sockets')}
+        self.summary_reported = False
 
     def close(self):
+        before = self.snapshot() if self.channel_stats else None
+        try:
+            self.close_backends()
+        finally:
+            self.report_channels(before, 'shutdown')
+            if self.channel_stats and not self.summary_reported:
+                self.summary_reported = True
+                for name, stats in self.statistics.items():
+                    self.channel_stats(f'CHANNEL {name} SUMMARY ' +
+                                       ' '.join(f'{key}={value}' for key, value in stats.items()) +
+                                       f' active={len(self.snapshot()[name])}')
+
+    def close_backends(self):
         try:
             self.files.close_all()
         finally:
             self.sockets.close()
 
+    def snapshot(self):
+        return dict(files=set(self.files.sessions), sockets=set(self.sockets.channels))
+
+    def report_channels(self, before, reason):
+        if before is None:
+            return
+        after = self.snapshot()
+        for name in before:
+            stats = self.statistics[name]
+            stats['peak'] = max(stats['peak'], len(after[name]))
+            for action, handles in [('OPEN', after[name] - before[name]),
+                                     ('CLOSE', before[name] - after[name])]:
+                stats['opens' if action == 'OPEN' else 'closes'] += len(handles)
+                for handle in sorted(handles):
+                    self.channel_stats(f'CHANNEL {name} {action} handle={handle} '
+                                       f'active={len(after[name])} peak={stats["peak"]} reason={reason}')
+
     def dispatch(self, request):
         if request.status or request.operation & 0x80:
             raise ValueError('expected request')
         service, op, data = request.service, request.operation, request.payload
+        before = self.snapshot() if self.channel_stats else None
         try:
             if len(data) > LIMIT:
                 raise ValueError('oversized request')
@@ -33,7 +68,7 @@ class Dispatcher:
                 if data or op not in (0, 1):
                     raise ValueError('invalid link operation')
                 if op == 1:
-                    self.close()
+                    self.close_backends()
                     self.epoch = secrets.token_bytes(8)
                 status, body = OK, self.epoch + struct.pack('>H', LIMIT)
             elif service == 1:
@@ -49,6 +84,11 @@ class Dispatcher:
         except OSError as error:
             status, body = ((QDOS_ERROR, files.status(files.error_code(error)))
                             if service == 1 else (IO_ERROR, b''))
+        self.report_channels(before, f'service={service} op={op:02X}')
+        if self.channel_stats and op == 1 and service in (1, 2) and status != OK:
+            name = 'files' if service == 1 else 'sockets'
+            self.statistics[name]['rejected'] += 1
+            self.channel_stats(f'CHANNEL {name} REJECTED status={status}')
         return Frame(service, op | 0x80, request.sequence, status, body)
 
     def file_request(self, op, data):
@@ -126,14 +166,23 @@ class Dispatcher:
         raise ValueError('invalid socket operation or length')
 
 
-def serve(port, dispatcher):
+def serve(port, dispatcher, trace=None):
     """Read blocking stream until EOF; caller owns the physical port."""
-    decoder = Decoder()
+    decoder = Decoder(on_error=trace)
     try:
         while chunk := port.read(1):
             for request in decoder.feed(chunk):
                 if request.status or request.operation & 0x80:
+                    if trace:
+                        trace('DROP expected request with zero status')
                     continue
-                write_all(port, encode(dispatcher.dispatch(request)))
+                if trace:
+                    trace(f'RX service={request.service} op={request.operation:02X} '
+                          f'seq={request.sequence:04X} bytes={len(request.payload)}')
+                reply = dispatcher.dispatch(request)
+                write_all(port, encode(reply))
+                if trace:
+                    trace(f'TX service={reply.service} op={reply.operation:02X} '
+                          f'seq={reply.sequence:04X} status={reply.status} bytes={len(reply.payload)}')
     finally:
         dispatcher.close()

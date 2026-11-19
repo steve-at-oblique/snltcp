@@ -18,22 +18,21 @@ with the hardware-benchmarked table. They do not execute the assembly.
 
 ## Host setup
 
-Run from the SNLTCP project directory on the host. Choose an existing directory
-for SNL drive 1:
+Run from the SNLTCP project directory on the host. Configure an existing
+directory for SNL drive 1 and the serial port in `snltcp_config.json`:
 
 ```sh
 python3 -m pip install -r host/requirements.txt
-python3 -m host --port /dev/ttyACM0 --drive 1=/path/to/ql/files
+python3 snltcp_serial
 ```
 
 Only the new daemon should own the host port. Stop standalone SNL and TCP
-daemons first. There is currently no success banner: the daemon waits for
-requests. Ctrl-C stops it and releases the port and backend handles.
+daemons first. The daemon prints its version banner, then waits for requests.
+Ctrl-C stops it and releases the port and backend handles.
 
-You can instead put the serial settings and SNL drive mappings in
-`snltcp_config.json`, following `snltcp_config.example.json`. Then run
-`python3 -m host --check-config` to validate without opening serial, followed
-by `python3 -m host`. An explicit `--config filename.json` selects another file.
+For the config layout, see `snltcp_config.example.json`. Optionally run
+`python3 snltcp_serial --check-config` to validate without opening serial, followed
+by `python3 snltcp_serial`. An explicit `--config filename.json` selects another file.
 
 ## QL setup and run
 

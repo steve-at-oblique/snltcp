@@ -1,5 +1,8 @@
 # Resident installer — version 0.1.1 diagnostic build
 
+This page records the 0.1.1 lifecycle milestone. The current source is 0.1.2;
+see `RESIDENT_HELLO.md` for its added control entry and hardware test.
+
 **Version 0.1.0 is withdrawn from further OPEN testing:** SNL OPEN returned
 not implemented, but `OPEN #3,"TCP_localhost:80"` crashed the QL on the first
 installation, with no second CALL. The crash cause is not yet established.

@@ -3,6 +3,8 @@
   "baud_rate": 9600,
   "stop_bits": 2,
   "rtscts": false,
+  "trace": false,
+  "channel_stats": false,
   "drives": {
     "1": "./drive1"
   }

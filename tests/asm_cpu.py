@@ -24,6 +24,8 @@ class InstallerCPU:
         self.calls, self.fail = [], {}
         self.handshake_error = 0
         self.stack_trace = []
+        self.hooks = {}
+        self.jsr_hooks = {}
         self.serial = False
         self.sysvars = 0x1000
         address = 0x10000
@@ -91,6 +93,8 @@ class InstallerCPU:
         if not match:
             return self.number(text)
         pre, displacement, register, index, index_size, post = match.groups()
+        if pre and displacement:
+            displacement, pre = '-' + displacement, None
         step = 2 if register == 'a7' and width == 1 else width
         if pre:
             self.reg[register] -= step
@@ -189,6 +193,11 @@ class InstallerCPU:
             if not pc:
                 result = self.reg['d0']
                 return result - 0x100000000 if result & 0x80000000 else result
+            hook = next((hook for name, hook in self.hooks.items() if pc == self.symbols[name]), None)
+            if hook:
+                hook(self)
+                pc = self.pop()
+                continue
             if pc == self.symbols['linkinit']:
                 self.calls.append(('handshake',))
                 self.reg['d0'] = self.handshake_error & 0xffffffff
@@ -233,24 +242,35 @@ class InstallerCPU:
                 self.z = not bool(value & (1 << bit))
                 if op != 'btst':
                     self.put(args[1], value | (1 << bit) if op == 'bset' else value & ~(1 << bit), size)
-            elif op in ('andi', 'ori', 'eori'):
+            elif op in ('andi', 'ori', 'eori', 'eor'):
                 a, b = self.get(args[0], width), self.get(args[1], width)
-                value = {'andi': a & b, 'ori': a | b, 'eori': a ^ b}[op]
+                value = {'andi': a & b, 'ori': a | b, 'eori': a ^ b, 'eor': a ^ b}[op]
                 self.put(args[1], value, width)
                 self.flags(value, width)
-            elif op in ('cmpi', 'cmp', 'addq', 'subq', 'suba'):
+            elif op in ('cmpi', 'cmp', 'cmpm', 'add', 'addi', 'addq', 'adda', 'sub', 'subq', 'suba'):
+                if op in ('adda', 'suba'):
+                    amount = self.get(args[0], width)
+                    if width == 2 and amount & 32768:
+                        amount -= 65536
+                    value = self.reg[args[1]] + (amount if op == 'adda' else -amount)
+                    self.put(args[1], value, 4)
+                    continue
                 a, b = self.get(args[0], width), self.get(args[1], width)
-                value = b + a if op == 'addq' else b - a
-                if op not in ('cmpi', 'cmp'):
+                adding = op in ('add', 'addi', 'addq', 'adda')
+                value = b + a if adding else b - a
+                if op not in ('cmpi', 'cmp', 'cmpm'):
                     self.put(args[1], value, width)
-                if op != 'suba':
+                if op not in ('suba', 'adda'):
                     self.flags(value, width)
-                    self.c = b < a if op != 'addq' else value > (1 << (width * 8)) - 1
-            elif op == 'lsl':
-                value = self.get(args[1], width) << self.get(args[0], width)
+                    self.c = value > (1 << (width * 8)) - 1 if adding else b < a
+            elif op in ('lsl', 'lsr'):
+                a, b = self.get(args[0], width), self.get(args[1], width)
+                value = b << a if op == 'lsl' else b >> a
                 self.put(args[1], value, width)
                 self.flags(value, width)
-            elif op == 'dbra':
+            elif op in ('dbra', 'dbne'):
+                if op == 'dbne' and not self.z:
+                    continue
                 value = (self.get(args[0], 2) - 1) & 65535
                 self.put(args[0], value, 2)
                 if value != 65535:
@@ -263,14 +283,19 @@ class InstallerCPU:
             elif op == 'trap':
                 self.trap(self.number(args[0][1:]))
             elif op == 'jsr':
-                assert self.address(args[0], 4) == 0x6000, 'only console output is stubbed'
-                self.reg['d0'] = 0
+                target = self.address(args[0], 4)
+                if target in self.jsr_hooks:
+                    self.jsr_hooks[target](self)
+                else:
+                    assert target == 0x6000, f'unexpected JSR target {target:#x}'
+                    self.reg['d0'] = 0
             elif op == 'nop':
                 pass
             elif op.startswith('b'):
                 condition = {'bra': True, 'beq': self.z, 'bne': not self.z,
                              'bcs': self.c, 'blo': self.c, 'bhs': not self.c,
-                             'bhi': not self.c and not self.z}[op]
+                             'bhi': not self.c and not self.z, 'bmi': self.n,
+                             'blt': self.n != self.v}[op]
                 if condition:
                     pc = self.symbols[args[0]]
             else:

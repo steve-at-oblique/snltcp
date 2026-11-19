@@ -1,0 +1,206 @@
+"""Execute a 0.1.2 binary with simulated SMSQ/E traps and direct serial I/O.
+
+Requires tools/requirements-audit.txt. This checks real 68000 instructions,
+not real QIMSI interrupts or the actual SMSQ/E trap implementation.
+"""
+import argparse
+from collections import deque
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from host.dispatcher import Dispatcher
+from host.wire import Decoder, encode
+from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_CODE, UC_HOOK_INTR
+from unicorn import m68k_const as reg
+
+
+class Audit:
+    def __init__(self, binary, directory):
+        assert b'SNLTCP Driver 0.1.2 ' in binary, 'expected 0.1.2 binary'
+        self.base, self.stop = 0x100000, 0xa0000
+        self.user_sp, self.super_sp = 0x90000, 0x70000
+        self.sysvars, self.table, self.cdb, self.driver = 0x28000, 0x32000, 0x34000, 0x35000
+        self.u = Uc(UC_ARCH_M68K, UC_MODE_BIG_ENDIAN)
+        self.u.ctl_set_cpu_model(reg.UC_CPU_M68K_M68000)
+        self.u.mem_map(0, 0x400000)
+        self.u.mem_write(self.base, binary)
+        self.write('sr', 0)
+        self.store(self.sysvars, int.from_bytes(b'SMSQ', 'big'))
+        self.u.mem_write(self.sysvars + 0xa7, b'\x15')
+        self.store(self.sysvars + 0x78, self.table)
+        self.store(self.table + 12, self.cdb)
+        self.store(self.cdb + 4, self.driver)
+        self.store(self.driver + 4, 0x36000)
+        self.u.mem_write(0xd0, b'\x60\x00')
+        self.backend = Dispatcher({'1': directory})
+        self.decoder, self.queue = Decoder(), deque()
+        self.frames, self.direct_calls, self.trap3_calls = [], 0, 0
+        self.clock, self.offline, self.super_return = 0, False, None
+        self.u.hook_add(UC_HOOK_CODE, self.code)
+        self.u.hook_add(UC_HOOK_INTR, self.trap)
+
+    def read(self, name):
+        return self.u.reg_read(getattr(reg, 'UC_M68K_REG_' + name.upper()))
+
+    def write(self, name, value):
+        self.u.reg_write(getattr(reg, 'UC_M68K_REG_' + name.upper()), value & 0xffffffff)
+
+    def load(self, address):
+        return int.from_bytes(self.u.mem_read(address, 4), 'big')
+
+    def store(self, address, value):
+        self.u.mem_write(address, value.to_bytes(4, 'big'))
+
+    def rts(self):
+        sp = self.read('a7')
+        self.write('pc', self.load(sp))
+        self.write('a7', sp + 4)
+
+    def serial(self, direct):
+        operation = self.read('d0')
+        if direct:
+            self.direct_calls += 1
+            assert self.read('a0') == self.cdb
+            assert self.read('a3') == self.driver - 24
+            assert self.read('a6') == self.sysvars
+            assert self.read('d1') == self.read('d3') == self.read('d7') == 0
+        else:
+            self.trap3_calls += 1
+        if operation == 7:
+            wanted = self.read('d2') & 65535
+            count = min(3, wanted)
+            chunk = bytes(self.u.mem_read(self.read('a1'), count))
+            for frame in self.decoder.feed(chunk):
+                self.frames.append(frame)
+                if not self.offline:
+                    self.queue.extend(encode(self.backend.dispatch(frame)))
+            result, value = (0 if count == wanted else -1), count
+        elif operation == 1:
+            result, value = (0, self.queue.popleft()) if self.queue else (-1, 0)
+        else:
+            raise AssertionError(('unexpected serial operation', operation))
+        if direct:
+            for name in [*(f'd{i}' for i in range(2, 8)), *(f'a{i}' for i in range(7))]:
+                self.write(name, 0xdead00)
+        self.write('d0', result)
+        self.write('d1', value)
+
+    def trap(self, cpu, number, data):
+        pc, operation = self.read('pc'), self.read('d0')
+        if number == 33:
+            if operation == 0:
+                self.write('a0', self.sysvars)
+            elif operation == 19:
+                self.write('d1', self.clock // 100)
+                self.clock += 1
+            elif operation == 0x25:
+                # Model qd_xtop: consume the user BSR return, run continuation
+                # on SSP, then RTS to sms_rte and back to the user continuation.
+                assert self.read('sr') & 0x2000 == 0
+                sp = self.read('a7')
+                self.super_return = (self.load(sp), sp + 4, self.read('sr'))
+                self.write('sr', 0x2000)
+                self.write('a7', self.super_sp - 4)
+                self.store(self.super_sp - 4, 0x61000)
+                self.write('a6', self.sysvars)
+                self.write('pc', pc + 2)
+                return
+            elif operation in (0x20, 0x22):
+                slot = self.sysvars + (0x44 if operation == 0x20 else 0x48)
+                self.store(self.read('a0'), self.load(slot))
+                self.store(slot, self.read('a0'))
+            elif operation in (0x21, 0x23):
+                slot = self.sysvars + (0x44 if operation == 0x21 else 0x48)
+                target = self.read('a0')
+                while self.load(slot) != target:
+                    slot = self.load(slot)
+                    assert slot, 'unlinking unknown driver'
+                self.store(slot, self.load(target))
+            else:
+                raise AssertionError(('unexpected trap 1', operation))
+            self.write('d0', 0)
+        elif number == 34:
+            if operation == 1:
+                assert self.read('d1') == 0
+                self.write('a0', 655363)
+            else:
+                assert operation == 2
+            self.write('d0', 0)
+        elif number == 35:
+            self.serial(direct=False)
+        else:
+            raise AssertionError(('CPU exception', number, hex(pc)))
+        self.write('pc', pc + 2)
+
+    def code(self, cpu, pc, size, data):
+        if pc == 0x6000:
+            self.write('d0', 0)
+            self.rts()
+        elif pc == 0x36000:
+            self.serial(direct=True)
+            self.rts()
+        elif pc == 0x61000:
+            assert self.read('a7') == self.super_sp, 'supervisor SP not restored'
+            destination, sp, sr = self.super_return
+            self.write('sr', sr)
+            self.write('a7', sp)
+            self.write('pc', destination)
+            self.super_return = None
+
+    def run(self, offset, expected):
+        self.write('sr', 0)
+        self.write('a7', self.user_sp)
+        self.store(self.user_sp, self.stop)
+        before = {name: self.read(name) for name in
+                  [*(f'd{i}' for i in range(1, 8)), *(f'a{i}' for i in range(7))]}
+        self.u.emu_start(self.base + offset, self.stop, count=1000000)
+        assert self.read('pc') == self.stop, 'instruction budget exhausted'
+        assert self.read('a7') == self.user_sp + 4
+        assert self.read('sr') & 0x2000 == 0
+        assert self.read('d0') == expected & 0xffffffff
+        assert all(self.read(name) == value for name, value in before.items()), 'register corruption'
+        assert bytes(self.u.mem_read(self.base + 21, 1)) == b'\x00'
+
+    def check(self):
+        self.run(0, 0)
+        assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
+        traps_before = self.trap3_calls
+        for count in (1, 2):
+            self.run(44, 0)
+            assert self.load(self.base + 56) == count
+        assert self.trap3_calls == traps_before, 'resident HELLO used TRAP #3'
+        assert [(f.service, f.operation) for f in self.frames] == [(0, 1), (0, 0), (0, 0), (0, 0)]
+        self.offline = True
+        self.run(44, -13)
+        assert bytes(self.u.mem_read(self.base + 55, 1)) == b'\x01'
+        calls = self.direct_calls
+        self.run(44, -13)
+        assert self.direct_calls == calls, 'poisoned link replayed a request'
+        self.run(40, 0)
+        assert self.load(self.base + 12) == self.load(self.base + 16) == 0
+        self.offline = False
+        self.run(0, 0)
+        self.run(44, 0)
+        assert self.load(self.base + 56) == 3
+        print('PASS: install, resident HELLO twice, timeout, blocked retry, remove, reinstall, HELLO')
+        print(f'Direct serial calls: {self.direct_calls}; managed install serial calls: {self.trap3_calls}')
+        self.backend.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary')
+    args = parser.parse_args()
+    binary = Path(args.binary).read_bytes()
+    print('SHA-256:', hashlib.sha256(binary).hexdigest())
+    with tempfile.TemporaryDirectory() as directory:
+        Audit(binary, directory).check()
+
+
+if __name__ == '__main__':
+    main()

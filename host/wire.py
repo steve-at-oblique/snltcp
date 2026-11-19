@@ -28,9 +28,14 @@ def encode(frame):
 
 class Decoder:
     """Incremental bounded decoder; serial timeout gaps preserve partial frames."""
-    def __init__(self):
+    def __init__(self, on_error=None):
         self.active = self.escaped = False
         self.data = bytearray()
+        self.on_error = on_error
+
+    def error(self, reason):
+        if self.on_error:
+            self.on_error(f'DROP {reason}')
 
     def feed(self, chunk):
         frames = []
@@ -43,12 +48,17 @@ class Decoder:
                             and crc_hqx(self.data, 0xffff) == 0):
                         frames.append(Frame(service, op, seq, status,
                                             bytes(self.data[HEADER.size:-2])))
+                    else:
+                        self.error('version, length or CRC mismatch')
+                elif self.active and (self.data or self.escaped):
+                    self.error('short frame or unfinished escape')
                 self.data.clear()
                 self.active, self.escaped = True, False
             elif self.active:
                 if self.escaped:
                     self.escaped = False
                     if byte not in (0x5d, 0x5e):
+                        self.error('invalid escape')
                         self.active = False
                         continue
                     self.data.append(byte ^ 0x20)
@@ -57,6 +67,7 @@ class Decoder:
                 else:
                     self.data.append(byte)
                 if len(self.data) > HEADER.size + LIMIT + 2:
+                    self.error('oversize frame')
                     self.active = False
                     self.data.clear()
         return frames

@@ -42,9 +42,10 @@ with CRC framing, separate file/socket services and resets, and 512-byte data
 chunks. Host integration tests cover file → TCP → file, reset isolation, binary
 data, metadata, EOF, corrupt frames, short serial writes, and cleanup.
 
-There is no combined QL driver binary yet. Neither original standalone driver
-can connect to this new daemon. Assembly implementation and hardware validation
-are next; see [the integration sequence](docs/INTEGRATION.md).
+There is no application-capable combined QL driver yet. Neither original
+standalone driver can connect to this new daemon. Resident installer binaries
+are available, with file/socket operations still to come; see
+[the integration sequence](docs/INTEGRATION.md).
 
 The first QL-side [shared link probe](docs/LINK_PROBE.md) passed on QIMSI Gold
 USB / SMSQ/E 3.43 with the 40 MHz FPGA 68000. It uses table CRC to verify
@@ -61,7 +62,12 @@ and CDB all zero. Reinstallation
 of the same image after removal passed with result 0, flags 15 and stage 8.
 A redundant CALL while already installed also passed, leaving the serial
 identity and OPEN counters unchanged. The next step is resident direct serial
-dispatch and application operations.
+dispatch and application operations. Version 0.1.2 now adds a guarded resident
+HELLO test using direct serial dispatch; its source tests and cross-assembled
+68000 emulator checks pass. The first QIMSI resident HELLO also passed with
+result 0 and successes 1. A second call passed with successes 2, link blocked 0,
+flags 15 and unchanged serial ID/CDB; see
+[the resident HELLO instructions](docs/RESIDENT_HELLO.md).
 
 ## Run the host
 
@@ -81,6 +87,8 @@ Edit `snltcp_config.json` with your serial port and SNL drive directories:
   "baud_rate": 9600,
   "stop_bits": 2,
   "rtscts": false,
+  "trace": false,
+  "channel_stats": false,
   "drives": {
     "1": "/path/to/ql/files",
     "2": "/path/to/another/drive"
@@ -92,36 +100,57 @@ Drive directories must already exist. Relative JSON drive paths are resolved
 against the directory containing the config file. The machine-local
 `snltcp_config.json` and top-level `drive1/` through `drive8/` are ignored by Git;
 the example config is tracked. Existing SNL/TCP serial and `drives` keys use
-the same spelling. Old diagnostic keys such as `trace`, `channel_stats` and
-reply pacing are currently ignored; they do not enable those features here.
+the same spelling. `trace` and `channel_stats` are supported boolean settings;
+old reply-pacing keys are currently ignored.
 
-Validate without opening the port, then run:
+Start the daemon with no command-line options:
 
 ```sh
-python3 -m host --check-config
-python3 -m host
+python3 snltcp_serial
 ```
 
-Both commands automatically read `snltcp_config.json` in the current directory.
+It reads `snltcp_config.json` in the current directory and prints:
+
+```text
+SNLTCP daemon 0.1.2  BSD 2-clause
+Copyright 2026 Steve Jennen
+```
+
+For optional diagnostics:
+
+```sh
+python3 snltcp_serial --trace --channel_stats
+```
+
+Trace logs received/replied frame metadata and discarded malformed frames.
+Channel statistics log file/socket OPEN/CLOSE events, active/peak counts,
+rejected opens, and a shutdown summary. With diagnostics disabled, channel
+snapshots are skipped. Banner and diagnostic output go to stderr so binary
+stdio remains clean. These switches can also be enabled in JSON; CLI overrides
+JSON. `--no-trace` and `--no-channel_stats` disable the corresponding settings.
+The `--channel-stats` spelling is also accepted.
+
+`python3 snltcp_serial --check-config` optionally validates settings without
+opening the port. No diagnostic flags are required for ordinary use.
 Use `--config /path/to/settings.json` to select another file. CLI flags override
 JSON settings; `--drive N=PATH` replaces/adds that drive while retaining others.
 CLI drive paths are relative to the current working directory. Direct CLI use
 is still supported:
 
 ```sh
-python3 -m host --port /dev/ttyACM0 --drive 1=/path/to/ql/files
+python3 snltcp_serial --port /dev/ttyACM0 --drive 1=/path/to/ql/files
 ```
 
 QIMSI USB defaults: 8N2, RTS/CTS off, XON/XOFF off. UART profiles can use
 `--baud 9600 --rtscts` as appropriate for the cable. `--no-rtscts` disables
 hardware flow control; `--stop-bits` overrides that setting. Only this daemon
-may own the serial port. The standalone link probe passed on QIMSI; resident
-TCP OPEN debugging is still ongoing.
+may own the serial port. The 0.1.1 installer lifecycle passed on QIMSI; the
+original 0.1.0 freeze remains unexplained.
 
 For binary framed stdin/stdout development without pyserial:
 
 ```sh
-python3 -m host --stdio --drive 1=/path/to/ql/files
+python3 snltcp_serial --stdio --drive 1=/path/to/ql/files
 ```
 
 This harness accepts wire frames, not text or JSON. Test the shared host with:

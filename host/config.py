@@ -36,6 +36,12 @@ def validate(config, require_serial=True):
     rtscts = config.get('rtscts', False)
     if type(rtscts) is not bool:
         raise ValueError('rtscts must be true or false')
+    diagnostics = {}
+    for name in ('trace', 'channel_stats'):
+        value = config.get(name, False)
+        if type(value) is not bool:
+            raise ValueError(f'{name} must be true or false')
+        diagnostics[name] = value
     drives = config.get('drives', {})
     if not isinstance(drives, dict) or not drives:
         raise ValueError('configure at least one SNL drive using drives or --drive N=PATH')
@@ -50,7 +56,7 @@ def validate(config, require_serial=True):
             raise ValueError(f'drive {number}: directory does not exist: {location}')
         normalized[number] = str(location)
     return dict(serial_port=port, baud_rate=baud, stop_bits=stop_bits,
-                rtscts=rtscts, drives=normalized)
+                rtscts=rtscts, drives=normalized, **diagnostics)
 
 
 def serial_settings(config):
