@@ -139,6 +139,13 @@ The 0.1.7 daemon works with this driver. On QIMSI, the same monitor-load and
 assembly workflow passed in approximately 1.96 and 1.88 seconds, measured
 with a handheld stopwatch. Program opens and assembly also felt faster in use.
 
+Version 0.1.11 adds `MAKE_DIR`, reading and writing existing files through
+exclusive `OPEN`, and QDOS file dates, versions, and extended medium
+information. Run `tools/snl_directory_input_bas` and
+`tools/snl_metadata_bas` on QIMSI with disposable names. These checks are
+adapted from the standalone SNL test programs. Both passed on QIMSI. Use the matching 0.1.11
+daemon for the new metadata and directory requests.
+
 ## Run the host
 
 The new `host/` package runs independently of the ignored `components/` references.
@@ -183,7 +190,7 @@ python3 snltcp_serial
 It reads `snltcp_config.json` in the current directory and prints:
 
 ```text
-SNLTCP daemon 0.1.7  BSD 2-clause
+SNLTCP daemon 0.1.11  BSD 2-clause
 Copyright 2026 Steve Jennen
 ```
 

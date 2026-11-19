@@ -110,7 +110,7 @@ class Dispatcher:
         if len(data) < 4:
             raise ValueError('missing file handle')
         handle = int.from_bytes(data[:4], 'big')
-        expected = {2: 10, 4: 4, 5: 4, 6: 18, 7: 4, 9: 4}
+        expected = {2: 10, 4: 4, 5: 4, 6: 18, 7: 4, 9: 4, 11: 8, 12: 9, 13: 8, 14: 8}
         if op == 3:
             if not 8 <= len(data) <= 520:
                 raise ValueError('invalid write size')
@@ -143,6 +143,16 @@ class Dispatcher:
             return OK, session.medium_info()
         elif op == 10:
             session.rename(data[4:])
+        elif op == 11:
+            self.files.check_directory_conversion(session)
+            size = session.make_directory(int.from_bytes(data[4:], 'big'))
+            return OK, struct.pack('>I', size)
+        elif op == 12:
+            return OK, struct.pack('>I', session.file_date(int.from_bytes(data[4:8], 'big'), data[8]))
+        elif op == 13:
+            return OK, struct.pack('>I', session.file_version(int.from_bytes(data[4:], 'big')))
+        elif op == 14:
+            return OK, session.extended_info(int.from_bytes(data[4:], 'big'))
         return OK, b''
 
     def socket_request(self, op, data):

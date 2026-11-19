@@ -116,5 +116,5 @@ class ConfigTests(unittest.TestCase):
                 serve.call_args.args[1].close()
         finally:
             os.chdir(previous)
-        self.assertIn('SNLTCP daemon 0.1.7  BSD 2-clause', error_output.getvalue())
+        self.assertIn('SNLTCP daemon 0.1.11  BSD 2-clause', error_output.getvalue())
         serial.Serial.assert_called_once()

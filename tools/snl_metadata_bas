@@ -1,0 +1,14 @@
+10 REMark SMSQ/E file date and version regression
+20 INPUT "New disposable SNL filename: ";f$
+30 OPEN_NEW #3,f$
+40 PRINT #3,"SNL metadata test"
+50 CLOSE #3
+60 OPEN #3,f$
+70 SET_FVERS #3,42
+80 SET_FUPDT #3,1700000000
+90 CLOSE #3
+100 OPEN_IN #3,f$
+110 v=FVERS(#3): t=FUPDT(#3)
+120 CLOSE #3
+130 IF v<>42 OR t<>1700000000 THEN PRINT "FAIL: ";v;" ";t: STOP
+140 PRINT "PASS: file version and update date"

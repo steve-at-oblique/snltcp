@@ -1,4 +1,4 @@
-; SNLTCP Driver 0.1.10 -- guarded resident HELLO milestone.
+; SNLTCP Driver 0.1.11 -- guarded resident HELLO milestone.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
@@ -472,6 +472,14 @@ fmutate  bsr      filex
          bra      fempty
 
 fileio   move.l   a0,a5
+         cmpi.b   #$4C,d0
+         beq      fdate
+         cmpi.b   #$4D,d0
+         beq      fmktdir
+         cmpi.b   #$4E,d0
+         beq      fversion
+         cmpi.b   #$4F,d0
+         beq      fxinfo
          cmpi.b   #5,d0
          beq      fwbyte
          moveq    #0,d1
@@ -649,20 +657,26 @@ fadvance add.l    d2,$20(a5)
 fxread   moveq    #-13,d0
          rts
 
-; Only original open modes 2 (new) and 3 (overwrite) have bit 1 set.
+; Original modes 1 (shared read) and 4 (directory) disallow writes.
 ; The private mode byte preserves permissions when QDOS sees an exclusive CDB.
-fwrite   btst     #1,$78(a5)
+fwrite   cmpi.b   #1,$78(a5)
+         beq      fwro
+         cmpi.b   #4,$78(a5)
          beq      fwro
          moveq    #0,d3
          move.w   d2,d3
          bra.s    fwstart
-fsave    btst     #1,$78(a5)
+fsave    cmpi.b   #1,$78(a5)
+         beq      fwro
+         cmpi.b   #4,$78(a5)
          beq      fwro
          tst.l    d2
          bmi      fparam
          move.l   d2,d3
          bra.s    fwstart
-fwbyte   btst     #1,$78(a5)
+fwbyte   cmpi.b   #1,$78(a5)
+         beq      fwro
+         cmpi.b   #4,$78(a5)
          beq      fwro
          move.l   a1,-(a7)
          move.l   d1,-(a7)
@@ -720,7 +734,9 @@ fwfull   moveq    #-11,d0                 ; disk full, no progress
 fwro     moveq    #-20,d0
          rts
 
-fsethdr  btst     #1,$78(a5)
+fsethdr  cmpi.b   #1,$78(a5)
+         beq.s    fwro
+         cmpi.b   #4,$78(a5)
          beq.s    fwro
          cmpi.w   #14,d2
          bcs      fhdshort
@@ -748,6 +764,59 @@ fempty   cmpi.w   #8,d4
          tst.b    5(a2)
          bne      filebad
          rts
+
+; Metadata operations preserve A1. D5 holds the incoming key across filex.
+fdate    moveq    #12,d0
+         bra.s    fmeta
+fversion moveq    #13,d0
+         bra.s    fmeta
+fxinfo   moveq    #14,d0
+         bra.s    fmeta
+fmktdir  cmpi.b   #1,$78(a5)
+         beq      fwro
+         cmpi.b   #4,$78(a5)
+         beq      fwro
+         moveq    #11,d0
+fmeta    move.l   d1,d5
+         lea      request(pc),a2
+         move.b   d0,2(a2)
+         move.l   $70(a5),8(a2)
+         move.w   #8,6(a2)
+         move.l   d5,12(a2)
+         cmpi.b   #11,d0
+         bne.s    fmdt
+         clr.l    12(a2)                   ; MAKE_DIR uses option key zero
+fmdt     cmpi.b   #12,d0
+         bne.s    fmcall
+         move.w   #9,6(a2)
+         move.b   d2,16(a2)
+fmcall   bsr      filex
+         bne      filer
+         tst.b    5(a2)
+         bne      filebad
+         lea      request(pc),a3
+         cmpi.b   #14,2(a3)
+         beq.s    fmxcopy
+         cmpi.w   #12,d4
+         bne      filebad
+         move.l   8(a2),d1
+         cmpi.b   #11,2(a3)
+         bne.s    fmend
+         move.l   d1,$24(a5)
+         clr.l    $20(a5)
+         move.b   #4,$78(a5)
+         move.b   #4,$1C(a5)
+         move.l   d5,d1
+fmend    moveq    #0,d0
+         rts
+fmxcopy  cmpi.w   #72,d4
+         bne      filebad
+         lea      8(a2),a2
+         move.l   a1,a3
+         moveq    #63,d2
+fmxb     move.b   (a2)+,(a3)+
+         dbra     d2,fmxb
+         bra.s    fmend
 
 fheader  moveq    #0,d6
          move.w   d2,d6
@@ -830,6 +899,8 @@ filex    movem.l  d1-d3/d5-d7/a0-a1/a3-a6,-(a7)
          cmpi.b   #3,2(a2)
          beq.s    fclrca
          cmpi.b   #4,2(a2)
+         beq.s    fclrca
+         cmpi.b   #11,2(a2)
          bne.s    fxsend
 fclrca   lea      caches(pc),a1
          move.l   $70(a5),d1
@@ -1273,7 +1344,7 @@ request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     63
-         dc.b     'SNLTCP Driver 0.1.10  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 0.1.11  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10,0
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset

@@ -21,7 +21,8 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.block_supported = b'SNLTCP Driver 0.1.10 ' in binary
+        self.metadata_supported = b'SNLTCP Driver 0.1.11 ' in binary
+        self.block_supported = self.metadata_supported or b'SNLTCP Driver 0.1.10 ' in binary
         self.cache_supported = self.block_supported or b'SNLTCP Driver 0.1.9 ' in binary
         self.line_supported = self.cache_supported or b'SNLTCP Driver 0.1.8 ' in binary
         self.mutation_supported = self.line_supported or b'SNLTCP Driver 0.1.7 ' in binary
@@ -453,6 +454,64 @@ class Audit:
         assert not self.backend.files.sessions
         print('PASS: three interleaved cache hits and transparent fourth-channel eviction')
 
+    def check_directory_metadata(self):
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + offset) - self.base for offset in (4, 8, 12))
+        cdb, pdb, buffer = 0x38000, 0x39000, 0x3a000
+
+        def open_file(name, mode):
+            self.write('a0', cdb)
+            self.write('a1', pdb)
+            self.u.mem_write(pdb + 0x22, b'\x01')
+            self.u.mem_write(cdb + 0x1c, bytes([mode]))
+            self.u.mem_write(cdb + 0x32, len(name).to_bytes(2, 'big') + name)
+            self.run(op, 0, supervisor=True)
+
+        open_file(b'folder_', 2)
+        self.write('d0', 0x4d)
+        self.run(io, 0, supervisor=True)
+        assert (self.directory / 'folder').is_dir()
+        assert bytes(self.u.mem_read(cdb + 0x1c, 1)) == b'\x04'
+        self.write('a1', buffer)
+        self.write('d0', 0x4f)
+        self.write('d1', 0)
+        self.run(io, 0, supervisor=True)
+        assert bytes(self.u.mem_read(buffer, 6)) == b'\x00\x04SNL1'
+        assert bytes(self.u.mem_read(buffer + 30, 2)) == b'\x02\x00'
+        self.run(close, 0, supervisor=True)
+
+        path = self.directory / 'folder' / 'sample'
+        path.write_bytes(b'first\n')
+        open_file(b'folder_sample', 0)
+        self.write('a1', buffer)
+        self.write('d2', 128)
+        self.write('d0', 2)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert bytes(self.u.mem_read(buffer, 6)) == b'first\n'
+        self.u.mem_write(buffer, b'second\n')
+        self.write('a1', buffer)
+        self.write('d2', 7)
+        self.write('d0', 7)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        for operation, value in ((0x4e, 42), (0x4c, 1700000000)):
+            self.write('d0', operation)
+            self.write('d1', value)
+            self.write('d2', 0)
+            self.run(io, 0, outputs=('d1',), supervisor=True)
+            assert self.read('d1') == value
+        self.run(close, 0, supervisor=True)
+        assert path.read_bytes() == b'first\nsecond\n'
+        open_file(b'folder_sample', 1)
+        for operation, value in ((0x4e, 42), (0x4c, 1700000000)):
+            self.write('d0', operation)
+            self.write('d1', -1)
+            self.write('d2', 0)
+            self.run(io, 0, outputs=('d1',), supervisor=True)
+            assert self.read('d1') == value
+        self.run(close, 0, supervisor=True)
+        assert not self.backend.files.sessions
+        print('PASS: MAKE_DIR, extended info, existing-file OPEN and line input, date and version persistence')
+
     def check(self):
         self.run(0, 0)
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
@@ -492,6 +551,8 @@ class Audit:
             self.run(40, 0)
             self.run(0, 0)
             self.check_cache_slots()
+        if self.metadata_supported:
+            self.check_directory_metadata()
         self.backend.close()
 
 

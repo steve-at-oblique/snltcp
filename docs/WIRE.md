@@ -101,15 +101,17 @@ are open. File offsets and lengths are limited to 7FFFFFFF.
 | 8 | DELETE | u8 drive, u8 name length, name | Empty |
 | 9 | MEDIUM_INFO | handle | u16 free sectors, u16 total sectors, 10-byte space-padded label |
 | 10 | RENAME | handle, full ASCII SNLn_qualified destination (6–41 bytes) | Empty |
+| 11 | MAKE_DIRECTORY | handle, u32 key (0) | u32 directory stream size |
+| 12 | FILE_DATE | handle, u32 value, u8 date selector (0 update, 2 backup) | u32 date |
+| 13 | FILE_VERSION | handle, u32 value | u32 version |
+| 14 | EXTENDED_INFO | handle, u32 key (0) | 64-byte QDOS extended medium info |
 
 Modes: 0 existing exclusive update, 1 existing shared read, 2 create new,
 3 overwrite/create, 4 directory snapshot. Empty name is allowed for directory
 root opens. SET_HEADER follows SNL semantics: attributes at header bytes 4–13
 are applied; length is computed from actual data. Short writes acknowledge only
 the actual count; the driver advances by that count. Large transfers must be
-split into 512-byte chunks. File date/version, extended medium info,
-directory creation, and truncate wire operations are deferred, although their
-backend routines remain available for later adaptation.
+split into 512-byte chunks. Use FFFFFFFF to query file dates and versions. Truncate is deferred.
 
 ## Socket service (2)
 
