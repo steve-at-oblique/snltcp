@@ -125,6 +125,13 @@ another buffer, and preserves the position for the next read.
 On QIMSI, `LOAD` followed by `LIST`, `DELETE`, and same-drive `RENAME` all
 passed.
 
+Version 0.1.9 reuses the decoded reply buffer as a 512-byte read cache.
+Byte, line, and block input consume the same cached data until another reply
+reuses the buffer. The emulator verified that the mixed line and byte test
+uses a single READ request. The QIMSI monitor-load and assembly workflow took
+3.23 and 3.21 seconds with 0.1.9, compared with 11.08 seconds with 0.1.8 and
+1.77 seconds with standalone SNL. This measures the full workflow.
+
 ## Run the host
 
 The new `host/` package runs independently of the ignored `components/` references.

@@ -1,4 +1,4 @@
-; SNLTCP Driver 0.1.8 -- guarded resident HELLO milestone.
+; SNLTCP Driver 0.1.9 -- guarded resident HELLO milestone.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
@@ -507,42 +507,28 @@ freadall tst.l    d3
          move.w   #512,d6
 fchunk   bsr      fread
          bne      fresult
-         move.w   6(a2),d2
-         andi.l   #$FFFF,d2
          sub.l    d2,d3
          add.l    d2,d7
-         tst.w    d2
-         beq.s    fallend
-         lea      8(a2),a3
          subq.w   #1,d2
-fcopy    move.b   (a3)+,(a1)+
+fcopy    move.b   (a2)+,(a1)+
          dbra     d2,fcopy
-fallend  tst.l    d3
-         beq.s    fdone
-         cmpi.b   #2,5(a2)
-         bne      freadall
-         moveq    #-10,d0
-         bra.s    fresult
+         bra      freadall
 fdone    moveq    #0,d0
 fresult  move.l   d7,d1
          rts
-; Read a line including LF. READ offsets are explicit, so return bytes
-; beyond LF to the logical file position for the next input operation.
+; Consume only through LF and retain unread bytes in the cache.
 fline    moveq    #0,d3
          move.w   d2,d3
          moveq    #0,d7
 flloop   tst.l    d3
          beq.s    flfull
          move.l   d3,d6
-         cmpi.l   #128,d6
+         cmpi.l   #512,d6
          bls.s    flread
-         move.l   #128,d6
+         move.l   #512,d6
 flread   bsr      fread
          bne      fresult
-         tst.w    d2
-         beq.s    fleof
-         lea      8(a2),a3
-flcopy   move.b   (a3)+,d0
+flcopy   move.b   (a2)+,d0
          move.b   d0,(a1)+
          addq.l   #1,d7
          subq.l   #1,d3
@@ -551,12 +537,7 @@ flcopy   move.b   (a3)+,d0
          beq.s    fllf
          tst.w    d2
          bne.s    flcopy
-         cmpi.b   #2,5(a2)
-         bne.s    flloop
-         tst.l    d3
-         beq.s    flfull
-fleof    moveq    #-10,d0
-         bra      fresult
+         bra.s    flloop
 flfull   moveq    #-5,d0
          bra      fresult
 fllf     sub.l    d2,$20(a5)
@@ -565,9 +546,7 @@ fllf     sub.l    d2,$20(a5)
 freadone moveq    #1,d6
          bsr      fread
          bne      filer
-         tst.w    6(a2)
-         beq.s    feof
-         move.b   8(a2),d1
+         move.b   (a2),d1
          rts
 fpending move.l   $20(a5),d2
          cmp.l    $24(a5),d2
@@ -576,26 +555,61 @@ fpending move.l   $20(a5),d2
          rts
 feof     moveq    #-10,d0
          rts
-fread    lea      request(pc),a2
+; The shared reply buffer doubles as a one-block cache. Any frame receive
+; invalidates it. The cached handle and starting offset identify the window.
+; Return A2=data, D2.L=bytes consumed, or a QDOS error.
+fread    lea      control(pc),a2
+         tst.b    ct_dead(a2)
+         bne      fxread
+         lea      readwin(pc),a2
+         move.l   $70(a5),d0
+         cmp.l    (a2),d0
+         bne.s    refill
+         move.l   $20(a5),d0
+         sub.l    4(a2),d0
+         bcs.s    refill
+         lea      rxbuf(pc),a2
+         moveq    #0,d2
+         move.w   6(a2),d2
+         cmp.l    d2,d0
+         bcs.s    cached
+         bne.s    refill
+         cmpi.b   #2,5(a2)
+         beq      feof
+refill   lea      request(pc),a2
          move.b   #2,2(a2)
          move.w   #10,6(a2)
          move.l   $70(a5),8(a2)
          move.l   $20(a5),12(a2)
-         move.w   d6,16(a2)
+         move.w   #512,16(a2)
          bsr      filex
          bne      filer
          moveq    #0,d2
          move.w   6(a2),d2
-         cmp.w    d6,d2
+         cmpi.w   #512,d2
          bhi      filebad
          cmpi.b   #2,5(a2)
-         beq.s    fadvance
+         beq.s    fillok
          tst.b    5(a2)
          bne      filebad
-         cmp.w    d6,d2
+         cmpi.w   #512,d2
          bne      filebad
+fillok   lea      readwin(pc),a3
+         move.l   $70(a5),(a3)
+         move.l   $20(a5),4(a3)
+         tst.w    d2
+         beq      feof
+         moveq    #0,d0
+cached   sub.l    d0,d2
+         lea      8(a2),a2
+         adda.w   d0,a2
+         cmp.w    d6,d2
+         bls.s    fadvance
+         move.w   d6,d2
 fadvance add.l    d2,$20(a5)
          moveq    #0,d0
+         rts
+fxread   moveq    #-13,d0
          rts
 
 ; Only original open modes 2 (new) and 3 (overwrite) have bit 1 set.
@@ -1071,6 +1085,8 @@ sendexit movem.l  (a7)+,d2-d7/a0-a6
 ; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
 ; Preserves D2-D3/D5-D7/A0-A1/A3-A6. 10-second whole-frame deadline.
 recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
+         lea      readwin(pc),a1
+         clr.l    (a1)
          lea      rxbuf(pc),a4
          lea      crctab(pc),a3
          moveq    #-1,d4
@@ -1199,9 +1215,10 @@ request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 0.1.8  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 0.1.9  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
+readwin  dc.l     0,0                      ; handle and first offset
 rxbuf    ds.b     530
          ds.b     4096
 stacktop equ      *

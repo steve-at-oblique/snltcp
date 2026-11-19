@@ -21,7 +21,8 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.line_supported = b'SNLTCP Driver 0.1.8 ' in binary
+        self.cache_supported = b'SNLTCP Driver 0.1.9 ' in binary
+        self.line_supported = self.cache_supported or b'SNLTCP Driver 0.1.8 ' in binary
         self.mutation_supported = self.line_supported or b'SNLTCP Driver 0.1.7 ' in binary
         self.overwrite_supported = self.mutation_supported or b'SNLTCP Driver 0.1.6 ' in binary
         self.write_supported = self.overwrite_supported or b'SNLTCP Driver 0.1.5 ' in binary
@@ -375,6 +376,7 @@ class Audit:
         self.u.mem_write(cdb + 0x1c, b'\x01')
         self.u.mem_write(cdb + 0x32, b'\x00\x04boot')
         self.run(op, 0, supervisor=True)
+        reads_start = len(self.frames)
         for count, status, data in [(256, 0, b'10 PRINT 1\n'), (128, -5, b'x' * 128),
                                     (256, 0, b'xx\n')]:
             self.write('a1', buffer)
@@ -393,6 +395,9 @@ class Audit:
         self.run(io, -10, outputs=('a1', 'd1'), supervisor=True)
         assert self.read('d1') == 3
         assert bytes(self.u.mem_read(buffer, 3)) == b'ail'
+        if self.cache_supported:
+            reads = [frame for frame in self.frames[reads_start:] if frame.service == 1 and frame.operation == 2]
+            assert len(reads) == 1, reads
         self.run(close, 0, supervisor=True)
         print('PASS: BASIC line input, buffer full, subsequent byte input and partial EOF')
 
