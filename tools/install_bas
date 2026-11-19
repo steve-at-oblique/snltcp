@@ -16,6 +16,6 @@
 154 PRINT "Link blocked: ";PEEK(p+55);" (normally 0)"
 160 IF PEEK_L(p+8)<>0 OR PEEK(p+20)<>15 THEN PRINT "FAIL: installation incomplete":STOP
 170 PRINT "Installed: two registrations and one shared serial channel."
-180 PRINT "SNL supports read-only files and directories. TCP is a stub."
+180 PRINT "SNL supports reading files and creating new files. TCP is a stub."
 190 PRINT "To remove: u=p+40: CALL u"
 200 PRINT "To test resident HELLO: h=p+44: CALL h"

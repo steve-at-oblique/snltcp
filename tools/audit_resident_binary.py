@@ -21,7 +21,8 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.directory_supported = b'SNLTCP Driver 0.1.4 ' in binary
+        self.write_supported = b'SNLTCP Driver 0.1.5 ' in binary
+        self.directory_supported = self.write_supported or b'SNLTCP Driver 0.1.4 ' in binary
         self.files_supported = self.directory_supported or b'SNLTCP Driver 0.1.3 ' in binary
         assert self.files_supported or b'SNLTCP Driver 0.1.2 ' in binary
         self.base, self.stop = 0x100000, 0xa0000
@@ -246,6 +247,52 @@ class Audit:
         assert not self.backend.files.sessions
         print('PASS: directory listing, medium info, file header, and >64 KiB LOAD')
 
+    def check_copy_destination(self):
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + index) - self.base for index in (4, 8, 12))
+        cdb, pdb, buffer = 0x38000, 0x39000, 0x3a000
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.u.mem_write(cdb + 0x1c, b'\x02')
+        self.u.mem_write(cdb + 0x32, b'\x00\x09error_txt')
+        self.run(op, 0, supervisor=True)
+
+        payload = bytes(range(256)) * 257 + b'end'
+        header = len(payload).to_bytes(4, 'big') + b'\x00\x01' + (2048).to_bytes(4, 'big') + bytes(4)
+        self.u.mem_write(buffer, header)
+        self.write('a1', buffer)
+        self.write('d2', len(header))
+        self.write('d0', 0x46)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert self.read('d1') == 14
+        self.u.mem_write(buffer, payload)
+        self.write('a1', buffer)
+        self.write('d2', len(payload))
+        self.write('d0', 0x49)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert self.read('d1') == len(payload)
+        assert self.read('a1') == buffer + len(payload)
+        self.write('d0', 0x41)
+        self.run(io, 0, outputs=('d1',), supervisor=True)
+        self.run(close, 0, supervisor=True)
+        assert not self.backend.files.sessions
+        assert (self.directory / 'error_txt').read_bytes() == payload
+
+        self.write('a1', pdb)
+        self.run(op, -8, supervisor=True)
+        self.u.mem_write(cdb + 0x1c, b'\x01')
+        self.run(op, 0, supervisor=True)
+        self.write('d0', 7)
+        self.run(io, -20, outputs=('d1',), supervisor=True)
+        self.write('a1', buffer)
+        self.write('d2', 14)
+        self.write('d0', 0x47)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert bytes(self.u.mem_read(buffer, 14)) == header
+        self.run(close, 0, supervisor=True)
+        print('PASS: COPY destination creation, >64 KiB SAVE, header round trip, duplicate and read-only rejection')
+
     def check(self):
         self.run(0, 0)
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
@@ -273,6 +320,8 @@ class Audit:
             self.check_file()
         if self.directory_supported:
             self.check_directory()
+        if self.write_supported:
+            self.check_copy_destination()
         self.backend.close()
 
 

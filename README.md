@@ -90,8 +90,14 @@ daemon. On QIMSI, test with `DIR SNL1_`, then try
 the copied contents and use a known executable to verify header preservation.
 These paths passed the 68000 emulator audit. On QIMSI, `DIR` worked on multiple
 drives, `qlls` worked, and Talent/Quanta loaded into memory from `SNL6_`.
-Copying a file from `SNL6_` to `WIN1_` also passed on QIMSI. SNL writes,
-line input, and TCP operations are still pending.
+Copying a file from `SNL6_` to `WIN1_` also passed on QIMSI.
+
+Version 0.1.5 adds copying to a new SNL file, including block writes, QDOS
+header attributes, and flush. The 0.1.4 daemon already supports these requests.
+`COPY WIN1_error_txt TO SNL6_error_txt` passed on QIMSI.
+The assembled driver passed emulator checks for binary data and header
+round trips. Overwrite, line input, and TCP
+operations are still pending.
 
 ## Run the host
 
