@@ -21,7 +21,9 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.overwrite_supported = b'SNLTCP Driver 0.1.6 ' in binary
+        self.line_supported = b'SNLTCP Driver 0.1.8 ' in binary
+        self.mutation_supported = self.line_supported or b'SNLTCP Driver 0.1.7 ' in binary
+        self.overwrite_supported = self.mutation_supported or b'SNLTCP Driver 0.1.6 ' in binary
         self.write_supported = self.overwrite_supported or b'SNLTCP Driver 0.1.5 ' in binary
         self.directory_supported = self.write_supported or b'SNLTCP Driver 0.1.4 ' in binary
         self.files_supported = self.directory_supported or b'SNLTCP Driver 0.1.3 ' in binary
@@ -330,6 +332,70 @@ class Audit:
         self.run(close, 0, supervisor=True)
         print('PASS: overwrite truncates old contents, matches case-insensitively, and clears stale header attributes')
 
+    def check_rename_delete(self):
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + index) - self.base for index in (4, 8, 12))
+        cdb, pdb, buffer = 0x38000, 0x39000, 0x3a000
+        old = self.directory / 'error_txt'
+        new = self.directory / 'renamed_txt'
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.u.mem_write(cdb + 0x1c, b'\x00')
+        self.u.mem_write(cdb + 0x32, b'\x00\x09error_txt')
+        self.run(op, 0, supervisor=True)
+        for target, status in [(b'SNL2_renamed_txt', -12), (b'SNL1_sample_bin', -8),
+                               (b'SNL1_renamed_txt', 0)]:
+            self.u.mem_write(buffer, len(target).to_bytes(2, 'big') + target)
+            self.write('a1', buffer)
+            self.write('d0', 0x4a)
+            self.run(io, status, outputs=('d1',), supervisor=True)
+            assert old.exists() == bool(status)
+        assert bytes(self.u.mem_read(cdb + 0x34, 11)) == b'renamed_txt'
+        self.run(close, 0, supervisor=True)
+        assert new.read_bytes() == b'new contents'
+
+        self.write('a1', pdb)
+        self.u.mem_write(cdb + 0x1c, b'\xff')
+        self.run(op, 0, supervisor=True)
+        assert not new.exists()
+        assert not self.backend.files.sessions
+        self.run(op, -7, supervisor=True)
+        print('PASS: rename, cross-drive and collision rejection, delete, missing-file error')
+
+    def check_lines(self):
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + index) - self.base for index in (4, 8, 12))
+        cdb, pdb, buffer = 0x38000, 0x39000, 0x3a000
+        long_line = b'x' * 130 + b'\n'
+        (self.directory / 'boot').write_bytes(b'10 PRINT 1\n' + long_line + b'tail')
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.u.mem_write(cdb + 0x1c, b'\x01')
+        self.u.mem_write(cdb + 0x32, b'\x00\x04boot')
+        self.run(op, 0, supervisor=True)
+        for count, status, data in [(256, 0, b'10 PRINT 1\n'), (128, -5, b'x' * 128),
+                                    (256, 0, b'xx\n')]:
+            self.write('a1', buffer)
+            self.write('d2', count)
+            self.write('d0', 2)
+            self.run(io, status, outputs=('a1', 'd1'), supervisor=True)
+            assert self.read('d1') == len(data)
+            assert bytes(self.u.mem_read(buffer, len(data))) == data
+            assert self.read('a1') == buffer + len(data)
+        self.write('d0', 1)
+        self.run(io, 0, outputs=('d1',), supervisor=True)
+        assert self.read('d1') == ord('t')
+        self.write('a1', buffer)
+        self.write('d2', 256)
+        self.write('d0', 2)
+        self.run(io, -10, outputs=('a1', 'd1'), supervisor=True)
+        assert self.read('d1') == 3
+        assert bytes(self.u.mem_read(buffer, 3)) == b'ail'
+        self.run(close, 0, supervisor=True)
+        print('PASS: BASIC line input, buffer full, subsequent byte input and partial EOF')
+
     def check(self):
         self.run(0, 0)
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
@@ -361,6 +427,10 @@ class Audit:
             self.check_copy_destination()
         if self.overwrite_supported:
             self.check_overwrite()
+        if self.mutation_supported:
+            self.check_rename_delete()
+        if self.line_supported:
+            self.check_lines()
         self.backend.close()
 
 

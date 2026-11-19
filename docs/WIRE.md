@@ -100,13 +100,14 @@ are open. File offsets and lengths are limited to 7FFFFFFF.
 | 7 | FLUSH | handle | Empty |
 | 8 | DELETE | u8 drive, u8 name length, name | Empty |
 | 9 | MEDIUM_INFO | handle | u16 free sectors, u16 total sectors, 10-byte space-padded label |
+| 10 | RENAME | handle, full ASCII SNLn_qualified destination (6–41 bytes) | Empty |
 
 Modes: 0 existing exclusive update, 1 existing shared read, 2 create new,
 3 overwrite/create, 4 directory snapshot. Empty name is allowed for directory
 root opens. SET_HEADER follows SNL semantics: attributes at header bytes 4–13
 are applied; length is computed from actual data. Short writes acknowledge only
 the actual count; the driver advances by that count. Large transfers must be
-split into 512-byte chunks. Metadata rename/date/version, extended medium info,
+split into 512-byte chunks. File date/version, extended medium info,
 directory creation, and truncate wire operations are deferred, although their
 backend routines remain available for later adaptation.
 

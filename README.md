@@ -102,8 +102,28 @@ Version 0.1.6 adds SNL overwrite mode using the existing 0.1.4 daemon.
 On QIMSI, try `COPY_O WIN1_error_txt TO SNL6_error_txt` with a disposable
 existing destination. A shorter source should replace the entire old file.
 On QIMSI, copying a smaller file over the first file succeeded and the
-reported byte count matched the smaller file. Line input and TCP operations
-are still pending.
+reported byte count matched the smaller file.
+
+Version 0.1.7 adds `DELETE` and same-drive `RENAME`. Use the 0.1.7
+daemon for rename. Rename uses an exclusive existing-file channel and rejects
+cross-drive names and occupied destinations. The exclusive open is available
+for reading and renaming. Writes still use new or overwrite mode.
+
+After installing on QIMSI, try these commands with an existing disposable
+source and an unused destination:
+
+```basic
+RENAME SNL6_test_old TO SNL6_test_new
+DELETE SNL6_test_new
+```
+
+Version 0.1.8 adds line input for text BASIC programs, including
+`LOAD SNL6_BOOT`. It uses the existing READ request. The driver includes
+the line feed in a complete line, reports buffer full if the line needs
+another buffer, and preserves the position for the next read.
+
+On QIMSI, `LOAD` followed by `LIST`, `DELETE`, and same-drive `RENAME` all
+passed.
 
 ## Run the host
 
@@ -149,7 +169,7 @@ python3 snltcp_serial
 It reads `snltcp_config.json` in the current directory and prints:
 
 ```text
-SNLTCP daemon 0.1.4  BSD 2-clause
+SNLTCP daemon 0.1.7  BSD 2-clause
 Copyright 2026 Steve Jennen
 ```
 

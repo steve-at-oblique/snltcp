@@ -114,6 +114,9 @@ class Dispatcher:
         if op == 3:
             if not 8 <= len(data) <= 520:
                 raise ValueError('invalid write size')
+        elif op == 10:
+            if not 10 <= len(data) <= 45:
+                raise ValueError('invalid rename name length')
         elif op not in expected or len(data) != expected[op]:
             raise ValueError('invalid file operation or length')
         if handle not in self.files.sessions:
@@ -138,6 +141,8 @@ class Dispatcher:
             session.flush()
         elif op == 9:
             return OK, session.medium_info()
+        elif op == 10:
+            session.rename(data[4:])
         return OK, b''
 
     def socket_request(self, op, data):
@@ -181,9 +186,14 @@ def serve(port, dispatcher, trace=None):
                 if trace:
                     trace(f'RX service={request.service} op={request.operation:02X} '
                           f'seq={request.sequence:04X} bytes={len(request.payload)}')
+                if trace and request.service == 1 and request.operation == 10:
+                    trace(f'RENAME destination={request.payload[4:]!r}')
                 reply = dispatcher.dispatch(request)
                 write_all(port, encode(reply))
                 if trace:
+                    if reply.service == 1 and reply.operation == 0x8a and reply.status == QDOS_ERROR:
+                        code = int.from_bytes(reply.payload, 'big', signed=True)
+                        trace(f'RENAME QDOS error={code}')
                     trace(f'TX service={reply.service} op={reply.operation:02X} '
                           f'seq={reply.sequence:04X} status={reply.status} bytes={len(reply.payload)}')
     finally:

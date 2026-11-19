@@ -1,4 +1,4 @@
-; SNLTCP Driver 0.1.6 -- guarded resident HELLO milestone.
+; SNLTCP Driver 0.1.8 -- guarded resident HELLO milestone.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
@@ -333,7 +333,11 @@ devclose moveq    #0,d0
          rts                               ; no successful channels in this build
 
 ; Filesystem callbacks. A5 is the filesystem CDB.
-fileopen cmpi.b   #4,$1C(a0)
+fileopen cmpi.b   #$FF,$1C(a0)
+         beq      fdelete
+         tst.b    $1C(a0)
+         beq.s    fnamed
+         cmpi.b   #4,$1C(a0)
          beq.s    fname
          cmpi.b   #1,$1C(a0)
          beq.s    fnamed
@@ -402,6 +406,62 @@ filer    rts
 fileni   moveq    #-19,d0
          rts
 
+; DELETE enters directory OPEN with mode -1 and a temporary CDB.
+fdelete  move.w   $32(a0),d2
+         beq.s    fbadname
+         cmpi.w   #36,d2
+         bhi.s    fbadname
+         lea      request(pc),a2
+         move.b   #8,2(a2)
+         move.b   $14(a1),8(a2)
+         move.b   d2,9(a2)
+         addq.w   #2,d2
+         move.w   d2,6(a2)
+         subq.w   #3,d2
+         lea      $34(a0),a3
+         lea      10(a2),a2
+fdelcopy move.b   (a3)+,(a2)+
+         dbra     d2,fdelcopy
+         bra      fmutate
+fbadname moveq    #-12,d0
+         rts
+
+; IOF.RNAM supplies a length-prefixed SNLn_qualified name in A1.
+frename  cmpi.b   #1,$78(a5)
+         beq      fwro
+         cmpi.b   #4,$78(a5)
+         beq      fwro
+         move.w   (a1),d2
+         cmpi.w   #6,d2
+         bcs.s    fbadname
+         cmpi.w   #41,d2
+         bhi.s    fbadname
+         lea      request(pc),a2
+         move.b   #10,2(a2)
+         move.l   $70(a5),8(a2)
+         addq.w   #4,d2
+         move.w   d2,6(a2)
+         subq.w   #5,d2
+         lea      2(a1),a3
+         lea      12(a2),a2
+frencopy move.b   (a3)+,(a2)+
+         dbra     d2,frencopy
+         bsr.s    fmutate
+         bne      filer
+         move.w   (a1),d2
+         subq.w   #5,d2
+         move.w   d2,$32(a5)
+         subq.w   #1,d2
+         lea      7(a1),a3
+         lea      $34(a5),a2
+frenname move.b   (a3)+,(a2)+
+         dbra     d2,frenname
+         moveq    #0,d0
+         rts
+fmutate  bsr      filex
+         bne      filer
+         bra      fempty
+
 fileio   move.l   a0,a5
          cmpi.b   #5,d0
          beq      fwbyte
@@ -410,12 +470,16 @@ fileio   move.l   a0,a5
          beq      fwrite
          cmpi.b   #$49,d0
          beq      fsave
+         cmpi.b   #$4A,d0
+         beq      frename
          cmpi.b   #$46,d0
          beq      fsethdr
          cmpi.b   #$40,d0
          beq      fflush
          cmpi.b   #$41,d0
          beq      fflush
+         cmpi.b   #2,d0
+         beq      fline
          cmpi.b   #1,d0
          beq      freadone
          tst.b    d0
@@ -462,6 +526,42 @@ fallend  tst.l    d3
 fdone    moveq    #0,d0
 fresult  move.l   d7,d1
          rts
+; Read a line including LF. READ offsets are explicit, so return bytes
+; beyond LF to the logical file position for the next input operation.
+fline    moveq    #0,d3
+         move.w   d2,d3
+         moveq    #0,d7
+flloop   tst.l    d3
+         beq.s    flfull
+         move.l   d3,d6
+         cmpi.l   #128,d6
+         bls.s    flread
+         move.l   #128,d6
+flread   bsr      fread
+         bne      fresult
+         tst.w    d2
+         beq.s    fleof
+         lea      8(a2),a3
+flcopy   move.b   (a3)+,d0
+         move.b   d0,(a1)+
+         addq.l   #1,d7
+         subq.l   #1,d3
+         subq.w   #1,d2
+         cmpi.b   #10,d0
+         beq.s    fllf
+         tst.w    d2
+         bne.s    flcopy
+         cmpi.b   #2,5(a2)
+         bne.s    flloop
+         tst.l    d3
+         beq.s    flfull
+fleof    moveq    #-10,d0
+         bra      fresult
+flfull   moveq    #-5,d0
+         bra      fresult
+fllf     sub.l    d2,$20(a5)
+         bra      fdone
+
 freadone moveq    #1,d6
          bsr      fread
          bne      filer
@@ -1099,7 +1199,7 @@ request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 0.1.6  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 0.1.8  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 rxbuf    ds.b     530
