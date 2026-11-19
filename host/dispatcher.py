@@ -110,7 +110,7 @@ class Dispatcher:
         if len(data) < 4:
             raise ValueError('missing file handle')
         handle = int.from_bytes(data[:4], 'big')
-        expected = {2: 10, 4: 4, 5: 4, 6: 18, 7: 4}
+        expected = {2: 10, 4: 4, 5: 4, 6: 18, 7: 4, 9: 4}
         if op == 3:
             if not 8 <= len(data) <= 520:
                 raise ValueError('invalid write size')
@@ -136,6 +136,8 @@ class Dispatcher:
             session.set_header(data[4:])
         elif op == 7:
             session.flush()
+        elif op == 9:
+            return OK, session.medium_info()
         return OK, b''
 
     def socket_request(self, op, data):

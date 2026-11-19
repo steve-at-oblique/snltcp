@@ -146,7 +146,7 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(len(replies), 1)
         self.assertEqual((replies[0].sequence, replies[0].status), (42, OK))
         self.assertEqual(result.stderr,
-                         b'SNLTCP daemon 0.1.2  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
+                         b'SNLTCP daemon 0.1.4  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
 
     def test_failed_output_closes_sessions(self):
         self.open_file()

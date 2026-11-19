@@ -83,8 +83,15 @@ CLOSE #3
 ```
 
 The QIMSI smoke test passed with the expected first byte, 65. This milestone supports pending, byte input,
-string input and close. Writes, directory listings, line input, file metadata
-and TCP application operations are still pending.
+string input and close. Version 0.1.4 adds read-only directory snapshots, medium information, file
+header reads, and bulk LOAD. Its medium-info call requires the matching 0.1.4
+daemon. On QIMSI, test with `DIR SNL1_`, then try
+`COPY SNL1_test_txt TO RAM1_test_txt` using an unused RAM filename. Check
+the copied contents and use a known executable to verify header preservation.
+These paths passed the 68000 emulator audit. On QIMSI, `DIR` worked on multiple
+drives, `qlls` worked, and Talent/Quanta loaded into memory from `SNL6_`.
+Copying a file from `SNL6_` to `WIN1_` also passed on QIMSI. SNL writes,
+line input, and TCP operations are still pending.
 
 ## Run the host
 
@@ -130,7 +137,7 @@ python3 snltcp_serial
 It reads `snltcp_config.json` in the current directory and prints:
 
 ```text
-SNLTCP daemon 0.1.2  BSD 2-clause
+SNLTCP daemon 0.1.4  BSD 2-clause
 Copyright 2026 Steve Jennen
 ```
 

@@ -99,6 +99,7 @@ are open. File offsets and lengths are limited to 7FFFFFFF.
 | 6 | SET_HEADER | handle, 14 header bytes | Empty |
 | 7 | FLUSH | handle | Empty |
 | 8 | DELETE | u8 drive, u8 name length, name | Empty |
+| 9 | MEDIUM_INFO | handle | u16 free sectors, u16 total sectors, 10-byte space-padded label |
 
 Modes: 0 existing exclusive update, 1 existing shared read, 2 create new,
 3 overwrite/create, 4 directory snapshot. Empty name is allowed for directory

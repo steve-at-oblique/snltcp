@@ -21,7 +21,8 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.files_supported = b'SNLTCP Driver 0.1.3 ' in binary
+        self.directory_supported = b'SNLTCP Driver 0.1.4 ' in binary
+        self.files_supported = self.directory_supported or b'SNLTCP Driver 0.1.3 ' in binary
         assert self.files_supported or b'SNLTCP Driver 0.1.2 ' in binary
         self.base, self.stop = 0x100000, 0xa0000
         self.user_sp, self.super_sp = 0x90000, 0x70000
@@ -162,7 +163,7 @@ class Audit:
         self.store(self.user_sp, self.stop)
         before = {name: self.read(name) for name in
                   [*(f'd{i}' for i in range(1, 8)), *(f'a{i}' for i in range(7))]}
-        self.u.emu_start(self.base + offset, self.stop, count=1000000)
+        self.u.emu_start(self.base + offset, self.stop, count=15000000)
         assert self.read('pc') == self.stop, 'instruction budget exhausted'
         assert self.read('a7') == self.user_sp + 4
         assert bool(self.read('sr') & 0x2000) == supervisor
@@ -202,6 +203,49 @@ class Audit:
         assert [f.operation for f in self.frames if f.service == 1] == [1, 1, 2, 2, 4]
         print('PASS: missing file, OPEN, multi-frame READ/EOF, removal guard, CLOSE')
 
+    def check_directory(self):
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + index) - self.base for index in (4, 8, 12))
+        cdb, pdb, buffer = 0x38000, 0x39000, 0x3a000
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.u.mem_write(cdb + 0x1c, b'\x04')
+        self.u.mem_write(cdb + 0x32, b'\x00\x00')
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.run(op, 0, supervisor=True)
+        self.write('a1', buffer)
+        self.write('d0', 0x45)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert bytes(self.u.mem_read(buffer, 10)) == b'SNL1      '
+        self.write('a1', buffer)
+        self.write('d0', 0x48)
+        self.write('d2', 64)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert bytes(self.u.mem_read(buffer + 16, 10)) == b'sample_bin'
+        self.run(close, 0, supervisor=True)
+
+        payload = bytes(range(256)) * 257
+        (self.directory / 'sample_bin').write_bytes(payload)
+        self.write('a1', pdb)
+        self.u.mem_write(cdb + 0x1c, b'\x01')
+        self.u.mem_write(cdb + 0x32, b'\x00\x0asample_bin')
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.run(op, 0, supervisor=True)
+        self.write('a1', buffer)
+        self.write('d0', 0x47)
+        self.write('d2', 14)
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert self.read('d1') == 14 and self.load(buffer) == len(payload)
+        self.write('a1', buffer)
+        self.write('d0', 0x48)
+        self.write('d2', len(payload))
+        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+        assert self.read('d1') == len(payload)
+        assert bytes(self.u.mem_read(buffer, len(payload))) == payload
+        self.run(close, 0, supervisor=True)
+        assert not self.backend.files.sessions
+        print('PASS: directory listing, medium info, file header, and >64 KiB LOAD')
+
     def check(self):
         self.run(0, 0)
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
@@ -227,6 +271,8 @@ class Audit:
         print(f'Direct serial calls: {self.direct_calls}; managed install serial calls: {self.trap3_calls}')
         if self.files_supported:
             self.check_file()
+        if self.directory_supported:
+            self.check_directory()
         self.backend.close()
 
 
