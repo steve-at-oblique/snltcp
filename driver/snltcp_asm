@@ -1,10 +1,13 @@
-; SNLTCP Driver 0.1.9 -- guarded resident HELLO milestone.
+; SNLTCP Driver 0.1.10 -- guarded resident HELLO milestone.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
 ; Load into RESPR, CALL entry. Never overwrite a registered image.
 ; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
 ; SNL supports reading, creating and overwriting files. TCP OPEN remains a stub.
+
+c_size   equ      524
+r_batch  equ      128
 
 st_error equ      4
 st_serid equ      8
@@ -93,6 +96,12 @@ init     lea      state(pc),a5
          tst.l    d0
          bne      initfail
          move.b   #5,st_stage(a5)
+         lea      cnextsl(pc),a1
+         clr.w    (a1)
+         lea      caches(pc),a1
+         clr.l    (a1)
+         clr.l    c_size(a1)
+         clr.l    c_size+c_size(a1)
          bsr      linkinit                  ; RESET/HELLO before publishing devices
          tst.l    d0
          bne      initfail
@@ -546,6 +555,7 @@ fllf     sub.l    d2,$20(a5)
 freadone moveq    #1,d6
          bsr      fread
          bne      filer
+         moveq    #0,d1
          move.b   (a2),d1
          rts
 fpending move.l   $20(a5),d2
@@ -555,26 +565,46 @@ fpending move.l   $20(a5),d2
          rts
 feof     moveq    #-10,d0
          rts
-; The shared reply buffer doubles as a one-block cache. Any frame receive
-; invalidates it. The cached handle and starting offset identify the window.
+; Three resident cache slots. Prefer the matching channel, then an empty
+; slot. If all are occupied, replace slots in round-robin order.
 ; Return A2=data, D2.L=bytes consumed, or a QDOS error.
 fread    lea      control(pc),a2
          tst.b    ct_dead(a2)
          bne      fxread
-         lea      readwin(pc),a2
+         lea      caches(pc),a4
+         suba.l   a3,a3
+         moveq    #2,d1
          move.l   $70(a5),d0
-         cmp.l    (a2),d0
-         bne.s    refill
-         move.l   $20(a5),d0
-         sub.l    4(a2),d0
+cscan    cmp.l    (a4),d0
+         beq.s    chandle
+         tst.l    (a4)
+         bne.s    cnext
+         move.l   a4,a3
+cnext    lea      c_size(a4),a4
+         dbra     d1,cscan
+         move.l   a3,d0
+         bne.s    cempty
+         lea      cnextsl(pc),a2
+         move.w   (a2),d0
+         lea      caches(pc),a4
+         adda.w   d0,a4
+         addi.w   #c_size,d0
+         cmpi.w   #1572,d0
+         bcs.s    crotate
+         moveq    #0,d0
+crotate  move.w   d0,(a2)
+         bra.s    refill
+cempty   move.l   a3,a4
+         bra.s    refill
+chandle  move.l   $20(a5),d0
+         sub.l    4(a4),d0
          bcs.s    refill
-         lea      rxbuf(pc),a2
          moveq    #0,d2
-         move.w   6(a2),d2
+         move.w   8(a4),d2
          cmp.l    d2,d0
-         bcs.s    cached
+         bcs      cached
          bne.s    refill
-         cmpi.b   #2,5(a2)
+         cmpi.b   #2,10(a4)
          beq      feof
 refill   lea      request(pc),a2
          move.b   #2,2(a2)
@@ -594,14 +624,21 @@ refill   lea      request(pc),a2
          bne      filebad
          cmpi.w   #512,d2
          bne      filebad
-fillok   lea      readwin(pc),a3
-         move.l   $70(a5),(a3)
-         move.l   $20(a5),4(a3)
+fillok   move.l   $70(a5),(a4)
+         move.l   $20(a5),4(a4)
+         move.w   d2,8(a4)
+         move.b   5(a2),10(a4)
          tst.w    d2
          beq      feof
+         lea      8(a2),a3
+         lea      12(a4),a2
+         move.w   d2,d1
+         subq.w   #1,d1
+cfill    move.b   (a3)+,(a2)+
+         dbra     d1,cfill
          moveq    #0,d0
 cached   sub.l    d0,d2
-         lea      8(a2),a2
+         lea      12(a4),a2
          adda.w   d0,a2
          cmp.w    d6,d2
          bls.s    fadvance
@@ -790,6 +827,20 @@ filex    movem.l  d1-d3/d5-d7/a0-a1/a3-a6,-(a7)
          move.b   #1,ct_mode(a1)
          addq.w   #1,ct_seq(a1)
          lea      request(pc),a2
+         cmpi.b   #3,2(a2)
+         beq.s    fclrca
+         cmpi.b   #4,2(a2)
+         bne.s    fxsend
+fclrca   lea      caches(pc),a1
+         move.l   $70(a5),d1
+         moveq    #2,d3
+fxscan   cmp.l    (a1),d1
+         beq.s    fxclear
+         lea      c_size(a1),a1
+         dbra     d3,fxscan
+         bra.s    fxsend
+fxclear  clr.l    (a1)
+fxsend   lea      control(pc),a1
          move.b   #1,1(a2)
          move.b   ct_seq(a1),3(a2)
          move.b   ct_seq+1(a1),4(a2)
@@ -931,10 +982,7 @@ serdir   movem.l  d2-d7/a0-a6,-(a7)
          move.l   4(a0),a4
          lea      -$18(a4),a3
          move.l   4(a4),a4
-         cmpi.b   #7,d0
-         beq.s    serwrite
-         moveq    #0,d2                     ; byte input, no stale string count
-serwrite moveq    #0,d1                     ; fresh actual count / byte result
+         moveq    #0,d1                     ; fresh actual count / byte result
          moveq    #0,d3                     ; initial call, never scheduler re-entry
          moveq    #0,d7
          jsr      (a4)
@@ -1085,8 +1133,6 @@ sendexit movem.l  (a7)+,d2-d7/a0-a6
 ; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
 ; Preserves D2-D3/D5-D7/A0-A1/A3-A6. 10-second whole-frame deadline.
 recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
-         lea      readwin(pc),a1
-         clr.l    (a1)
          lea      rxbuf(pc),a4
          lea      crctab(pc),a3
          moveq    #-1,d4
@@ -1094,23 +1140,35 @@ recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
          move.l   d0,d6
          lea      rxtries(pc),a1
          move.l   #262143,(a1)
-readraw  lea      rxtries(pc),a1
+rxblock  lea      rxtries(pc),a1
          subq.l   #1,(a1)
          beq      rxfailed
          bsr      clock
          sub.l    d6,d0
          cmpi.l   #10,d0
          bhs      rxfailed
+         lea      rawbuf(pc),a1
+         moveq    #0,d1
+         move.l   #r_batch,d2
+         moveq    #0,d3                     ; nonblocking; accept partial ERR.NC
+         moveq    #3,d0                     ; IO.FSTRG
          movem.l  d2-d7/a0-a6,-(a7)
-         moveq    #5,d3                     ; short byte-read timeout
-         moveq    #1,d0                     ; IO.FBYTE
          bsr      serial
          movem.l  (a7)+,d2-d7/a0-a6
          tst.l    d0
-         beq.s    gotbyte
+         beq.s    rxcount
          cmpi.l   #-1,d0
-         beq      readraw
-         bra      rxexit
+         bne      rxexit
+rxcount  cmpi.l   #r_batch,d1
+         bhi      rxfailed
+         tst.l    d1
+         beq.s    rxblock
+         lea      rawbuf(pc),a5
+         move.l   a5,a1
+         adda.w   d1,a1
+readraw  cmpa.l   a1,a5
+         beq.s    rxblock
+         move.b   (a5)+,d1
 gotbyte  cmpi.b   #$7E,d1
          beq      endflag
          tst.w    d4
@@ -1214,11 +1272,13 @@ sername  dc.w     7
 request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
-banner   dc.w     62
-         dc.b     'SNLTCP Driver 0.1.9  BSD 2-clause',10
-         dc.b     'Copyright 2026 Steve Jennen',10
+banner   dc.w     63
+         dc.b     'SNLTCP Driver 0.1.10  BSD 2-clause',10
+         dc.b     'Copyright 2026 Steve Jennen',10,0
 txbuf    ds.b     1062
-readwin  dc.l     0,0                      ; handle and first offset
+cnextsl  dc.w     0                        ; replacement offset
+caches   ds.b     1572                     ; three slots: handle, offset, length, status, data
+rawbuf   ds.b     r_batch
 rxbuf    ds.b     530
          ds.b     4096
 stacktop equ      *

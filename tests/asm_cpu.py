@@ -247,7 +247,7 @@ class InstallerCPU:
                 value = {'andi': a & b, 'ori': a | b, 'eori': a ^ b, 'eor': a ^ b}[op]
                 self.put(args[1], value, width)
                 self.flags(value, width)
-            elif op in ('cmpi', 'cmp', 'cmpm', 'add', 'addi', 'addq', 'adda', 'sub', 'subq', 'suba'):
+            elif op in ('cmpi', 'cmp', 'cmpa', 'cmpm', 'add', 'addi', 'addq', 'adda', 'sub', 'subq', 'suba'):
                 if op in ('adda', 'suba'):
                     amount = self.get(args[0], width)
                     if width == 2 and amount & 32768:
@@ -258,7 +258,7 @@ class InstallerCPU:
                 a, b = self.get(args[0], width), self.get(args[1], width)
                 adding = op in ('add', 'addi', 'addq', 'adda')
                 value = b + a if adding else b - a
-                if op not in ('cmpi', 'cmp', 'cmpm'):
+                if op not in ('cmpi', 'cmp', 'cmpa', 'cmpm'):
                     self.put(args[1], value, width)
                 if op not in ('suba', 'adda'):
                     self.flags(value, width)

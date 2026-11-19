@@ -54,10 +54,14 @@ class ResidentHelloTests(unittest.TestCase):
                 machine.reg['d0'] = 0xffffffff if count < machine.reg['d2'] else 0
                 machine.reg['d1'] = count
             else:
-                self.assertEqual(operation, 1)
-                self.assertEqual(machine.reg['d2'], 0)
-                machine.reg['d0'] = 0 if queue else 0xffffffff
-                machine.reg['d1'] = queue.pop(0) if queue else 0
+                self.assertEqual(operation, 3)
+                self.assertEqual(machine.reg['d2'], 128)
+                start = machine.reg['a1']
+                count = min(3, len(queue))
+                machine.mem[start:start + count] = queue[:count]
+                del queue[:count]
+                machine.reg['d0'] = 0xffffffff
+                machine.reg['d1'] = count
             # Protect caller state against a destructive serial access routine.
             for register in [*(f'd{i}' for i in range(2, 8)), *(f'a{i}' for i in range(7))]:
                 machine.reg[register] = 0xdead00

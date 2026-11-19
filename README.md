@@ -132,6 +132,13 @@ uses a single READ request. The QIMSI monitor-load and assembly workflow took
 3.23 and 3.21 seconds with 0.1.9, compared with 11.08 seconds with 0.1.8 and
 1.77 seconds with standalone SNL. This measures the full workflow.
 
+Version 0.1.10 receives serial frames in batches of up to 128 bytes and
+retains three fixed 512-byte file read caches. Each slot follows a file
+handle across interleaved reads. A fourth file can reuse an occupied slot.
+The 0.1.7 daemon works with this driver. On QIMSI, the same monitor-load and
+assembly workflow passed in approximately 1.96 and 1.88 seconds, measured
+with a handheld stopwatch. Program opens and assembly also felt faster in use.
+
 ## Run the host
 
 The new `host/` package runs independently of the ignored `components/` references.

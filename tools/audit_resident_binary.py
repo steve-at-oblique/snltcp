@@ -21,7 +21,8 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.cache_supported = b'SNLTCP Driver 0.1.9 ' in binary
+        self.block_supported = b'SNLTCP Driver 0.1.10 ' in binary
+        self.cache_supported = self.block_supported or b'SNLTCP Driver 0.1.9 ' in binary
         self.line_supported = self.cache_supported or b'SNLTCP Driver 0.1.8 ' in binary
         self.mutation_supported = self.line_supported or b'SNLTCP Driver 0.1.7 ' in binary
         self.overwrite_supported = self.mutation_supported or b'SNLTCP Driver 0.1.6 ' in binary
@@ -87,6 +88,13 @@ class Audit:
                 self.frames.append(frame)
                 if not self.offline:
                     self.queue.extend(encode(self.backend.dispatch(frame)))
+            result, value = (0 if count == wanted else -1), count
+        elif operation == 3:
+            wanted = self.read('d2') & 65535
+            assert wanted == 128
+            count = min(wanted, len(self.queue), 37)
+            if count:
+                self.u.mem_write(self.read('a1'), bytes(self.queue.popleft() for _ in range(count)))
             result, value = (0 if count == wanted else -1), count
         elif operation == 1:
             result, value = (0, self.queue.popleft()) if self.queue else (-1, 0)
@@ -401,6 +409,50 @@ class Audit:
         self.run(close, 0, supervisor=True)
         print('PASS: BASIC line input, buffer full, subsequent byte input and partial EOF')
 
+    def check_cache_slots(self):
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + offset) - self.base for offset in (4, 8, 12))
+        pdb = 0x39000
+        channels = [0x38000 + index * 0x100 for index in range(4)]
+
+        def read_byte(channel, value):
+            self.write('a0', channel)
+            self.write('d0', 1)
+            self.run(io, 0, outputs=('d1',), supervisor=True)
+            assert self.read('d1') == value
+
+        for index, channel in enumerate(channels[:3]):
+            name = f'cache{index}'
+            (self.directory / name).write_bytes(bytes([index]) * 4)
+            self.write('a0', channel)
+            self.write('a1', pdb)
+            self.u.mem_write(channel + 0x1c, b'\x01')
+            self.u.mem_write(channel + 0x32, b'\x00\x06' + name.encode())
+            self.run(op, 0, supervisor=True)
+            read_byte(channel, index)
+
+        frames_before = len(self.frames)
+        for index, channel in enumerate(channels[:3]):
+            read_byte(channel, index)
+        assert len(self.frames) == frames_before
+
+        fourth = channels[3]
+        (self.directory / 'cache3').write_bytes(b'data')
+        self.write('a0', fourth)
+        self.write('a1', pdb)
+        self.u.mem_write(fourth + 0x1c, b'\x01')
+        self.u.mem_write(fourth + 0x32, b'\x00\x06cache3')
+        self.run(op, 0, supervisor=True)
+        read_byte(fourth, ord('d'))
+        read_byte(channels[2], 2)  # Fresh install fills the last free slot first.
+        assert len(self.frames) == frames_before + 3
+        self.u.mem_write(pdb + 0x22, b'\x04')
+        for channel in channels:
+            self.write('a0', channel)
+            self.run(close, 0, supervisor=True)
+        assert not self.backend.files.sessions
+        print('PASS: three interleaved cache hits and transparent fourth-channel eviction')
+
     def check(self):
         self.run(0, 0)
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
@@ -436,6 +488,10 @@ class Audit:
             self.check_rename_delete()
         if self.line_supported:
             self.check_lines()
+        if self.block_supported:
+            self.run(40, 0)
+            self.run(0, 0)
+            self.check_cache_slots()
         self.backend.close()
 
 
