@@ -1,0 +1,28 @@
+10 REMark SNLTCP CRC CPU benchmark; assemble tools/crcbench_asm first
+20 INPUT "Assembled benchmark filename: ";f$
+30 OPEN_IN #3,f$:n=FLEN(#3):CLOSE #3
+40 IF n<=0 THEN STOP
+50 p=RESPR(n)
+60 LBYTES f$,p
+70 PRINT "Encoding no CRC, bitwise CRC, then table CRC..."
+80 CALL p
+90 a=PEEK_W(p+4):IF a<0 THEN a=a+65536
+100 b=PEEK_W(p+6):IF b<0 THEN b=b+65536
+110 c=PEEK_W(p+8):IF c<0 THEN c=c+65536
+120 x=PEEK_W(p+10):y=PEEK_W(p+12)
+125 r=PEEK_W(p+14):IF r<0 THEN r=r+65536
+126 t=PEEK_W(p+16):IF t<0 THEN t=t+65536
+127 u=PEEK_W(p+18):IF u<0 THEN u=u+65536
+128 v=PEEK_W(p+20)
+130 PRINT "No CRC: ";a;" seconds, ";x;" wire bytes/frame"
+140 PRINT "Bitwise CRC: ";b;" seconds, ";y;" wire bytes/frame"
+150 PRINT "CRC value (unsigned decimal): ";c
+155 PRINT "Table CRC: ";t;" seconds, ";v;" wire bytes/frame"
+156 PRINT "Table CRC value: ";u
+157 IF c<>12442 OR u<>12442 OR x<>526 OR y<>528 OR v<>528 THEN PRINT "FAIL: validation values differ":STOP
+160 PRINT "Bitwise overhead: ";b-a;" seconds per ";r;" frames"
+165 PRINT "Table overhead: ";t-a;" seconds per ";r;" frames"
+170 IF a>0 THEN PRINT "Ratios bitwise/table: ";b/a;" / ";t/a
+175 IF a<5 OR b<5 OR t<5 THEN PRINT "Short timing: repeat with a larger frame count. See instructions."
+180 PRINT "Record these results and the QIMSI/SMSQ/E version."
+190 PRINT "CPU encoding benchmark only; no serial I/O performed."

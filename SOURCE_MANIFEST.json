@@ -1,0 +1,329 @@
+{
+  "purpose": "Independent starting sources for SNLTCP; source projects are read-only inputs.",
+  "sources": [
+    {
+      "project": "snldriver",
+      "source_path": "/path/to/checkouts/snldriver",
+      "destination": "components/snldriver",
+      "head": "d76f3aebb56f8e528c65a5a74a42dc74666c95f9",
+      "files": [
+        {
+          "path": "SNLdriver_asm",
+          "sha256": "cb7f49d638e9997a0f3efdc93c81fd07f741e994c7ee18c91e292390a679f53f"
+        },
+        {
+          "path": "snl_serial",
+          "sha256": "5174f9448c1c0b1311a282efe2997a55cb6dc263907fc2d5ea7316171b357c16"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "96904f39e37e89252447214b07543f7492c36019fa87bec693d1ee5d8449970c"
+        },
+        {
+          "path": "README.md",
+          "sha256": "e8bfbecdacd2ea50c39e32b87193c0fb747fbb85553b13cbf515a87c2205bd6e"
+        },
+        {
+          "path": "docs/BATCHED_CHANNEL_HEADERS.md",
+          "sha256": "b63971223c86bf0bd6ed43429dc4ddf9b173b30978906340c08dd98348cd7957"
+        },
+        {
+          "path": "docs/BINARY_BOOTSTRAP.md",
+          "sha256": "cb6f5d243f3ffab8134c48dee8e4039b71629aee69870bb055fe2649c82963e7"
+        },
+        {
+          "path": "docs/BINARY_TEST.md",
+          "sha256": "43c65b243b425929ada444062d5527fedf4ccedaf16ef1cbaab40239d9f14ccf"
+        },
+        {
+          "path": "docs/BULK_READ_COPY.md",
+          "sha256": "0e1b7dd923e7f028a93649cb100489f38186794a0103c599919ddf3ffbdbe1b4"
+        },
+        {
+          "path": "docs/BULK_READ_HEADERS.md",
+          "sha256": "826c83f5ca101a25aae42336c21c5776ce10c85ce11a743b94d912cf9ad41a25"
+        },
+        {
+          "path": "docs/BULK_RECEIVE.md",
+          "sha256": "fa7a10b21e068fd69f78c882be2c27a4a4ec443cb326ec2a855baa35266ea22f"
+        },
+        {
+          "path": "docs/BULK_WRITE.md",
+          "sha256": "3006ce4461064311a99693dfd86330ce8bff314af577306ed6d4cb1ce2eadc55"
+        },
+        {
+          "path": "docs/DELETE.md",
+          "sha256": "9ed52728f1dff531f21483cd3f3c85e3ed2c6dbc0168839a746a46f3b69842b7"
+        },
+        {
+          "path": "docs/DIRECTORY.md",
+          "sha256": "ff74fd0695767e0f3e31c2b0c14220082b8ff512ca3386086a9447b8ab328409"
+        },
+        {
+          "path": "docs/EMULATOR_FILES.md",
+          "sha256": "1f758221497b59f4ba8e5a43906bcc853d9c6d49e769ff5b11e3cceef39b4e9b"
+        },
+        {
+          "path": "docs/LEVEL2_DIRECTORIES.md",
+          "sha256": "1e5225e2b648c183175c617275979fa45a8bc566ffea517bfeadd200f3cbbadb"
+        },
+        {
+          "path": "docs/METADATA_TEST.md",
+          "sha256": "e50e327a46346067f02c9b363e2f6259bf3f85d2c3e4c1c0fe7c1b3d29fe1f20"
+        },
+        {
+          "path": "docs/MINERVA_TEST.md",
+          "sha256": "78d66be4cdf271b89145915d19362dadaeaae5785095398c373152602ba7f3a2"
+        },
+        {
+          "path": "docs/MULTIPLE_CHANNELS.md",
+          "sha256": "313ad722330a8e9b94daea19fa89604a1a0e9bfe735a08181c7d8f62e3f9f741"
+        },
+        {
+          "path": "docs/PERFORMANCE_BUILD.md",
+          "sha256": "f4591a9bfda63ab2b0c4948e95093db0a65617aa25b2a10897ad87f54472c401"
+        },
+        {
+          "path": "docs/PORTABILITY.md",
+          "sha256": "db3fc8d5390f24eb15850c9e7a661d585c34af7af93c6fcd62e6d272f44b1758"
+        },
+        {
+          "path": "docs/QIMSI_MINERVA_TEST.md",
+          "sha256": "86399fc7ef21e81bdeeb24ba4573102410f41d23367bc19220b8c85f369a4627"
+        },
+        {
+          "path": "docs/QIMSI_RAW_BINARY.md",
+          "sha256": "004edd7e81ae77e23547713c4fcecb8141c7f533aef933f21dc1193fc645a6b8"
+        },
+        {
+          "path": "docs/QIMSI_SMSQE_TEST.md",
+          "sha256": "50fd1ae4b15417ad35c8715102a5e83f75abc6c6171c56fa67ea79f3f1d22658"
+        },
+        {
+          "path": "docs/READINESS.md",
+          "sha256": "065ef9fd9a7c930d5693a6acc3e751fce006fd5f3594283f5e8447ce1d9561e8"
+        },
+        {
+          "path": "docs/README.md",
+          "sha256": "eb24e7db64638a244f7ea6c75c51a172fb49b97c6ec2daccdc862e5373127273"
+        },
+        {
+          "path": "docs/READ_BLOCK_1024.md",
+          "sha256": "c6b28cdb326989230eb216629cb438a62a7cfa55cb194227164187ceef202f33"
+        },
+        {
+          "path": "docs/READ_PROFILE.md",
+          "sha256": "0d97c84b14d13836b9539e284a4e696718c2a4f1c388f169c3ae674456d448e0"
+        },
+        {
+          "path": "docs/RELEASE_NOTES_v2.28.md",
+          "sha256": "c4083abe8f8e87f7a2978970ccd8ae14ad36cec3b30193d8c9e9349c55a5f2ce"
+        },
+        {
+          "path": "docs/RENAME_TRUNCATE.md",
+          "sha256": "893f68e24090569bbf95390edb17600252544e35a66708c4c46d0cb5b7a114cd"
+        },
+        {
+          "path": "docs/SERIAL_OPEN.md",
+          "sha256": "4da39ca8a33584e672b846ebef09a915b62a2c68450774f9821ab0800cff7a84"
+        },
+        {
+          "path": "docs/THROUGHPUT.md",
+          "sha256": "13e6c439c80ae46d7aecffc2bce79115dc3f81a1b40fc3ebd06a7fae650d00c9"
+        },
+        {
+          "path": "tests/__init__.py",
+          "sha256": "db6d5c13ff5430163814597487bdb9662ee9bf4d831c1eb8dc00a762ca2fe2e4"
+        },
+        {
+          "path": "tests/fixtures/loader_bas",
+          "sha256": "45950534ece2c240ade4a81671900557b04280cee1c5deaf0c479b2df26fec62"
+        },
+        {
+          "path": "tests/fixtures/qimsi_hello_bas",
+          "sha256": "cfed26c726dfab4652ede379dba25d5a997adf57ddad9e97b259452ff7acdecb"
+        },
+        {
+          "path": "tests/ql/binary_test_bas",
+          "sha256": "b039d0fc9a9ef447779ae3e81c4a6e5d6e529588bdd1c33056b64b6645b101cf"
+        },
+        {
+          "path": "tests/ql/qimsi_binary_receive_bas",
+          "sha256": "1a795a8f3f75f50375fc0dd99775bba98f796f88489debd5a812c00d4f2afa1d"
+        },
+        {
+          "path": "tests/ql/qimsi_speed_check_bas",
+          "sha256": "6207b64e70fe4f4887ee02693ac5d419083442dbfdaf923d8ff0ad7a7c8ae123"
+        },
+        {
+          "path": "tests/ql/serial_receive_test_bas",
+          "sha256": "cdc4db5ca2ad671b127a3a929631ee43e162bf9f9526c0105b9c6987f1df2c3b"
+        },
+        {
+          "path": "tests/ql/snl_channels_bas",
+          "sha256": "ae32d09a64e8af8692ede7a986580f4d4877583a68812b7069e532aea47f380f"
+        },
+        {
+          "path": "tests/ql/snl_directories_bas",
+          "sha256": "1c3d019be795b817661296b9b9336b28d0ebcf0bcee9733fe5f32732307f7f7c"
+        },
+        {
+          "path": "tests/ql/snl_metadata_bas",
+          "sha256": "636bc3673ece6208338410d8b6f2b6a5e0853cd676e6754377ec78563cdb4e45"
+        },
+        {
+          "path": "tests/ql/snl_read_profile_bas",
+          "sha256": "a8721d5536fd3e80d03bdf6bb6f6257021eda2878468f099c06cda36c63755b0"
+        },
+        {
+          "path": "tests/ql/snl_rename_truncate_bas",
+          "sha256": "6f04627ef9f5764a1312332a434e5e9c578e730772fe01ae40211167b55c237e"
+        },
+        {
+          "path": "tests/ql/snl_rename_truncate_qdos_bas",
+          "sha256": "a76e40ae8b0366466f4a40cccfd42e0559f5fb7c5cab07aaeafa70f263da4188"
+        },
+        {
+          "path": "tests/ql/snl_throughput_bas",
+          "sha256": "4dccbfa3eabf1ce6877d94cf92640303c15cc0d76fe11551669827891e5bdcf3"
+        },
+        {
+          "path": "tests/test_snl_buffer.py",
+          "sha256": "5447d1045762e9a2d361c1c697e6ef9843a24fcb1440ecc5479c2e78585b3e3d"
+        },
+        {
+          "path": "tests/test_snl_channels.py",
+          "sha256": "49ffb6607acc3ab760f121b25ec4a6c527881de243df83ab34517c896ff4cbcb"
+        },
+        {
+          "path": "tests/test_snl_directories.py",
+          "sha256": "9f069056f38dead66f07ac8a93c5c3286a02b156813f5698d7e234be67b07283"
+        },
+        {
+          "path": "tests/test_snl_logging.py",
+          "sha256": "b18d86b9cfec49b21407f3e24e2f089587dad605a6c284730de9ffa29ddbdee2"
+        },
+        {
+          "path": "tests/test_snl_metadata.py",
+          "sha256": "dd98f7c48d13e5e36ed4abe447f2e9b2758938d996f56543a0cd143ad9b5b5f6"
+        },
+        {
+          "path": "tests/test_snl_qimsi.py",
+          "sha256": "e98cfc3e85ee0b5ce538b2de530fbcdaddfd8746f7fc91cb917d39e7da683668"
+        },
+        {
+          "path": "tests/test_snl_rename_truncate.py",
+          "sha256": "2bfc5d6160b2641331cae3f4ff80620541639f1bdaa7afa7ecba03c6f11351ae"
+        },
+        {
+          "path": "tests/test_snl_serial.py",
+          "sha256": "6256c047e3c5e6c4d1d56b852407a490c72f41b18e00cf8fcf8b5f49fcfbd76c"
+        },
+        {
+          "path": "tests/test_snl_stack.py",
+          "sha256": "4566749a0382d39073a40abefe7ca871afd5f4f648e3c1034d915b4918f9925b"
+        },
+        {
+          "path": "tools/check_binary.py",
+          "sha256": "8802b58752a9fa98759b5f00212173e6b10d102de539b8c467e1d9e2b0e24309"
+        },
+        {
+          "path": "tools/qimsi_binary_fixture.py",
+          "sha256": "2601bf3b57c555530637e9634796aac75512b1ae5035b09bf854692779dbb7f9"
+        },
+        {
+          "path": "tools/qimsi_receive.py",
+          "sha256": "dda4e95873561a18d737b00bc6dccd2eba7abf2f87967e8636c934634d6a3692"
+        },
+        {
+          "path": "tools/qimsi_send.py",
+          "sha256": "6bd4da2df1457ada944b575b0cd3094b10b40db98dedfe5bd98ea78564afde2f"
+        },
+        {
+          "path": "tools/qltransfer",
+          "sha256": "2a53cc236a449abfb9588c720def51ca8ccbd776883aba03e7a4edda241c9c12"
+        },
+        {
+          "path": "tools/qltransfer_bin",
+          "sha256": "e466eeab0e075bd91c865773b2098f8fd3209acc765d6562257aef4b9e4e4272"
+        }
+      ]
+    },
+    {
+      "project": "qltcpip",
+      "source_path": "/path/to/checkouts/qltcpip",
+      "destination": "components/qltcpip",
+      "head": "93bf7c93cf10c81a1c75627e08f88f10a1af8884",
+      "files": [
+        {
+          "path": "driver/qltcpip_asm",
+          "sha256": "5b0e412bb0d08c1285bdd03061fc6eba3f5c8bdd976719f6de6aa0d41dabb28a"
+        },
+        {
+          "path": "driver/tcpdev_asm",
+          "sha256": "bb4436c2a85ff5eb95ab9f801c1b128bd106d01b5dea91c096058b3e64157e7b"
+        },
+        {
+          "path": "driver/tcpecho_asm",
+          "sha256": "4c4fd8d2ad8745919ac54cd3c784dc7ca418414964f5b0da3cd91525eec36cb7"
+        },
+        {
+          "path": "host/__init__.py",
+          "sha256": "4bc72370233ccdf5b05eaf1867f19f75401ec3c70f51ecda868651f1f1728470"
+        },
+        {
+          "path": "host/config.py",
+          "sha256": "986bd2185167ffa678fd6f1aed219f4aefe617c61d4db6ab05a449addb9865b4"
+        },
+        {
+          "path": "host/wire.py",
+          "sha256": "40b0e1d6aa0144ec8bb4aeda8f3fc09dbcba11d80a20fb0703c94927679d11dd"
+        },
+        {
+          "path": "qltcpip_serial.py",
+          "sha256": "3f7b1ba95c25d3feced64809bcd882abb3633e196861e489c08cfcbd148b2707"
+        },
+        {
+          "path": "requirements.txt",
+          "sha256": "95fdad543f34e4a191cd17219e1a73b4ab4b0b5ad9806a25c3b49e7b48ab8ca0"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "4bcf8f7181e59cfc284a8030c60dca2bb8eee420182dc85aa6c09bc259b6feba"
+        },
+        {
+          "path": "README.md",
+          "sha256": "8341e6b75c9193dd88ad82a745847ad9fb6a0b55f2c058c2c9dc86f06093490e"
+        },
+        {
+          "path": "docs/driver.md",
+          "sha256": "d8b4d5c584fc8dbcb9d9dd4828f55030ceacba04b4416b56f3bf3d070d0691fb"
+        },
+        {
+          "path": "docs/snl-reuse.md",
+          "sha256": "0f90f088c0c8d8a16ddccda4c8fb836dc057f97d84d254f2411d5d6904573fd3"
+        },
+        {
+          "path": "docs/wire.md",
+          "sha256": "b46573488bb86de913a4375b008436b8a9c5875e81d1833109a09a2264cdb5e1"
+        },
+        {
+          "path": "tests/test_backend.py",
+          "sha256": "68d345babddc3e45c6a49de8b080f83b9c4753eab564a33db46c345475ee8734"
+        },
+        {
+          "path": "tests/test_config.py",
+          "sha256": "1c0c1b7f6cc1083aa405264e71304c30ed0c452afb309f475e4a55448ec35ce6"
+        },
+        {
+          "path": "tests/test_wire.py",
+          "sha256": "63d5531a5e93c31557834131deff10e0feaea5cb6efd3d41a374d3baddaed0be"
+        },
+        {
+          "path": "tools/tcp_echo_fixture.py",
+          "sha256": "1addf88ff6d36de106ecf2eb32506e62f00a0ef09be7b679fa625c53e0c1cc6e"
+        }
+      ]
+    }
+  ]
+}

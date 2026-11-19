@@ -1,0 +1,313 @@
+; SNLTCP v2 QIMSI/SMSQ/E link probe. Talent/Quanta 2.02, 68000.
+; Copyright 2026 Steve Jennen; BSD-2-Clause, see LICENSE.
+; CALL entry at offset zero. Opens SER2IDR, RESET then HELLO, closes port.
+; RESET closes host files and sockets. No resident driver is installed.
+
+         movem.l  d1-d7/a0-a6,-(a7)
+         lea      sername(pc),a0
+         moveq    #-1,d1
+         moveq    #0,d3
+         moveq    #1,d0
+         trap     #2
+         tst.l    d0
+         bne      openerr
+         lea      request(pc),a2
+         move.b   #1,2(a2)
+         move.b   #1,4(a2)
+         moveq    #8,d4
+         bsr      sendfrm
+         tst.l    d0
+         bne      txerr
+         bsr      recvfrm
+         tst.l    d0
+         bne      rxerr
+         bsr      check
+         tst.l    d0
+         bne      frameerr
+         lea      rxbuf+8(pc),a1
+         lea      epoch(pc),a2
+         moveq    #7,d2
+savepoch move.b   (a1)+,(a2)+
+         dbra     d2,savepoch
+         lea      request(pc),a2
+         clr.b    2(a2)
+         move.b   #2,4(a2)
+         moveq    #8,d4
+         bsr      sendfrm
+         tst.l    d0
+         bne      txerr
+         bsr      recvfrm
+         tst.l    d0
+         bne      rxerr
+         bsr      check
+         tst.l    d0
+         bne      frameerr
+         lea      rxbuf+8(pc),a1
+         lea      epoch(pc),a2
+         moveq    #7,d2
+cmpepoch cmpm.b   (a1)+,(a2)+
+         dbne     d2,cmpepoch
+         bne      epocherr
+         lea      passed(pc),a1
+         bra      closing
+openerr  lea      openmsg(pc),a1
+         bra      finish
+txerr    lea      txmsg(pc),a1
+         bra      closing
+rxerr    lea      rxmsg(pc),a1
+         bra      closing
+frameerr lea      framemsg(pc),a1
+         bra      closing
+epocherr lea      epochmsg(pc),a1
+closing  move.l   a1,-(a7)
+         moveq    #2,d0
+         trap     #2
+         move.l   (a7)+,a1
+         tst.l    d0
+         beq.s    finish
+         lea      closemsg(pc),a1
+finish   suba.l   a0,a0
+         move.w   $D0,a2
+         jsr      (a2)
+         movem.l  (a7)+,d1-d7/a0-a6
+         moveq    #0,d0
+         rts
+
+; Verify expected link reply, sequence bytes, status and negotiated limit.
+; recvfrm already checked framing, declared length, version and CRC.
+check    cmpi.w   #18,d4
+         bne.s    checkbad
+         lea      rxbuf(pc),a1
+         tst.b    1(a1)
+         bne.s    checkbad
+         lea      request(pc),a2
+         move.b   2(a2),d0
+         ori.b    #$80,d0
+         cmp.b    2(a1),d0
+         bne.s    checkbad
+         move.b   3(a2),d0
+         cmp.b    3(a1),d0
+         bne.s    checkbad
+         move.b   4(a2),d0
+         cmp.b    4(a1),d0
+         bne.s    checkbad
+         tst.b    5(a1)
+         bne.s    checkbad
+         cmpi.w   #520,16(a1)
+         bne.s    checkbad
+         moveq    #0,d0
+         rts
+checkbad moveq    #-13,d0
+         rts
+
+; Encode one complete body with table CRC, then block-send the frame.
+; In A0=serial channel, A2=body, D4.W=8..528 body bytes (header+payload).
+; Out D0=status. Preserves D2-D7/A0-A6. Never retransmits a request.
+sendfrm  movem.l  d2-d7/a0-a6,-(a7)
+         cmpi.w   #8,d4
+         blo      sendbad
+         cmpi.w   #528,d4
+         bhi      sendbad
+         lea      txbuf(pc),a1
+         lea      crctab(pc),a3
+         move.b   #$7E,(a1)+
+         move.w   #$FFFF,d7
+         subq.w   #1,d4
+sendbyte moveq    #0,d1
+         move.b   (a2)+,d1
+         bsr      tablecrc
+         bsr      putesc
+         dbra     d4,sendbyte
+         move.w   d7,d1
+         lsr.w    #8,d1
+         bsr      putesc
+         move.w   d7,d1
+         bsr      putesc
+         move.b   #$7E,(a1)+
+         lea      txbuf(pc),a2
+         suba.l   a2,a1
+         move.l   a1,d2
+         move.l   a2,a1
+sendpart movem.l  d2-d7/a0-a6,-(a7)
+         moveq    #100,d3
+         moveq    #7,d0                    ; IO.SSTRG
+         trap     #3
+         movem.l  (a7)+,d2-d7/a0-a6
+         tst.l    d0
+         bne.s    sendexit
+         tst.w    d1
+         beq.s    sendbad
+         cmp.w    d2,d1
+         bhi.s    sendbad
+         sub.w    d1,d2
+         adda.w   d1,a1
+         tst.w    d2
+         bne.s    sendpart
+         moveq    #0,d0
+         bra.s    sendexit
+sendbad  moveq    #-13,d0
+sendexit movem.l  (a7)+,d2-d7/a0-a6
+         rts
+
+; Read one v2 frame. CRC checked once the bounded body is complete.
+; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
+; Preserves D2-D3/D5-D7/A0-A1/A3-A6. 10-second whole-frame deadline.
+recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
+         lea      rxbuf(pc),a4
+         lea      crctab(pc),a3
+         moveq    #-1,d4
+         bsr      clock
+         move.l   d0,d6
+readraw  bsr      clock
+         sub.l    d6,d0
+         cmpi.l   #10,d0
+         bhs      rxfailed
+         movem.l  d2-d7/a0-a6,-(a7)
+         moveq    #5,d3                     ; short byte-read timeout
+         moveq    #1,d0                     ; IO.FBYTE
+         trap     #3
+         movem.l  (a7)+,d2-d7/a0-a6
+         tst.l    d0
+         beq.s    gotbyte
+         cmpi.l   #-1,d0
+         beq      readraw
+         bra      rxexit
+gotbyte  cmpi.b   #$7E,d1
+         beq      endflag
+         tst.w    d4
+         bmi      readraw
+         tst.b    d5
+         bne.s    unescape
+         cmpi.b   #$7D,d1
+         bne.s    store
+         moveq    #1,d5
+         bra      readraw
+unescape clr.b    d5
+         cmpi.b   #$5D,d1
+         beq.s    xorbyte
+         cmpi.b   #$5E,d1
+         bne.s    discard
+xorbyte  eori.b   #$20,d1
+store    cmpi.w   #530,d4
+         bhs.s    discard
+         move.b   d1,(a2)+
+         addq.w   #1,d4
+         bra      readraw
+discard  moveq    #-1,d4
+         bra      readraw
+endflag  cmpi.w   #10,d4
+         blt      newframe
+         tst.b    d5
+         bne      newframe
+         cmpi.b   #2,(a4)
+         bne      newframe
+         move.w   6(a4),d0
+         cmpi.w   #520,d0
+         bhi      newframe
+         addi.w   #10,d0
+         cmp.w    d4,d0
+         bne      newframe
+         move.l   a4,a2
+         move.w   d4,d3
+         subq.w   #1,d3
+         move.w   #$FFFF,d7
+rxcrc    moveq    #0,d1
+         move.b   (a2)+,d1
+         bsr      tablecrc
+         dbra     d3,rxcrc
+         tst.w    d7
+         bne.s    newframe
+         move.l   a4,a2
+         subq.w   #2,d4
+         moveq    #0,d0
+         bra.s    rxexit
+newframe moveq    #0,d4
+         moveq    #0,d5
+         move.l   a4,a2
+         bra      readraw
+rxfailed moveq    #-13,d0
+rxexit   movem.l  (a7)+,d2-d3/d5-d7/a0-a1/a3-a6
+         rts
+
+clock    movem.l  d1-d3/a0-a3,-(a7)
+         moveq    #$13,d0
+         trap     #1
+         move.l   d1,d0
+         movem.l  (a7)+,d1-d3/a0-a3
+         rts
+
+tablecrc move.w   d7,d0
+         lsr.w    #8,d0
+         eor.w    d1,d0
+         andi.w   #$FF,d0
+         add.w    d0,d0
+         lsl.w    #8,d7
+         move.w   0(a3,d0.w),d2
+         eor.w    d2,d7
+         rts
+
+putesc   cmpi.b   #$7D,d1
+         beq.s    escape
+         cmpi.b   #$7E,d1
+         bne.s    putraw
+escape   move.b   #$7D,(a1)+
+         eori.b   #$20,d1
+putraw   move.b   d1,(a1)+
+         rts
+
+sername  dc.w     7
+         dc.b     'SER2IDR',0
+request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
+epoch    ds.b     8
+passed   dc.w     54
+         dc.b     'PASS: SNLTCP v2 RESET + HELLO, CRC and epoch verified',10
+openmsg  dc.w     26
+         dc.b     'FAIL: cannot open SER2IDR',10
+txmsg    dc.w     24
+         dc.b     'FAIL: shared frame send',10
+rxmsg    dc.w     38
+         dc.b     'FAIL: shared frame receive or timeout',10
+framemsg dc.w     24
+         dc.b     'FAIL: link reply fields',10
+epochmsg dc.w     37
+         dc.b     'FAIL: HELLO epoch differs from RESET',10
+         dc.b     0
+closemsg dc.w     30
+         dc.b     'FAIL: could not close SER2IDR',10
+txbuf    ds.b     1062
+rxbuf    ds.b     530
+
+; Table validated against Python crc_hqx and on the QL benchmark.
+crctab   dc.w     $0000,$1021,$2042,$3063,$4084,$50A5,$60C6,$70E7
+         dc.w     $8108,$9129,$A14A,$B16B,$C18C,$D1AD,$E1CE,$F1EF
+         dc.w     $1231,$0210,$3273,$2252,$52B5,$4294,$72F7,$62D6
+         dc.w     $9339,$8318,$B37B,$A35A,$D3BD,$C39C,$F3FF,$E3DE
+         dc.w     $2462,$3443,$0420,$1401,$64E6,$74C7,$44A4,$5485
+         dc.w     $A56A,$B54B,$8528,$9509,$E5EE,$F5CF,$C5AC,$D58D
+         dc.w     $3653,$2672,$1611,$0630,$76D7,$66F6,$5695,$46B4
+         dc.w     $B75B,$A77A,$9719,$8738,$F7DF,$E7FE,$D79D,$C7BC
+         dc.w     $48C4,$58E5,$6886,$78A7,$0840,$1861,$2802,$3823
+         dc.w     $C9CC,$D9ED,$E98E,$F9AF,$8948,$9969,$A90A,$B92B
+         dc.w     $5AF5,$4AD4,$7AB7,$6A96,$1A71,$0A50,$3A33,$2A12
+         dc.w     $DBFD,$CBDC,$FBBF,$EB9E,$9B79,$8B58,$BB3B,$AB1A
+         dc.w     $6CA6,$7C87,$4CE4,$5CC5,$2C22,$3C03,$0C60,$1C41
+         dc.w     $EDAE,$FD8F,$CDEC,$DDCD,$AD2A,$BD0B,$8D68,$9D49
+         dc.w     $7E97,$6EB6,$5ED5,$4EF4,$3E13,$2E32,$1E51,$0E70
+         dc.w     $FF9F,$EFBE,$DFDD,$CFFC,$BF1B,$AF3A,$9F59,$8F78
+         dc.w     $9188,$81A9,$B1CA,$A1EB,$D10C,$C12D,$F14E,$E16F
+         dc.w     $1080,$00A1,$30C2,$20E3,$5004,$4025,$7046,$6067
+         dc.w     $83B9,$9398,$A3FB,$B3DA,$C33D,$D31C,$E37F,$F35E
+         dc.w     $02B1,$1290,$22F3,$32D2,$4235,$5214,$6277,$7256
+         dc.w     $B5EA,$A5CB,$95A8,$8589,$F56E,$E54F,$D52C,$C50D
+         dc.w     $34E2,$24C3,$14A0,$0481,$7466,$6447,$5424,$4405
+         dc.w     $A7DB,$B7FA,$8799,$97B8,$E75F,$F77E,$C71D,$D73C
+         dc.w     $26D3,$36F2,$0691,$16B0,$6657,$7676,$4615,$5634
+         dc.w     $D94C,$C96D,$F90E,$E92F,$99C8,$89E9,$B98A,$A9AB
+         dc.w     $5844,$4865,$7806,$6827,$18C0,$08E1,$3882,$28A3
+         dc.w     $CB7D,$DB5C,$EB3F,$FB1E,$8BF9,$9BD8,$ABBB,$BB9A
+         dc.w     $4A75,$5A54,$6A37,$7A16,$0AF1,$1AD0,$2AB3,$3A92
+         dc.w     $FD2E,$ED0F,$DD6C,$CD4D,$BDAA,$AD8B,$9DE8,$8DC9
+         dc.w     $7C26,$6C07,$5C64,$4C45,$3CA2,$2C83,$1CE0,$0CC1
+         dc.w     $EF1F,$FF3E,$CF5D,$DF7C,$AF9B,$BFBA,$8FD9,$9FF8
+         dc.w     $6E17,$7E36,$4E55,$5E74,$2E93,$3EB2,$0ED1,$1EF0
+         end

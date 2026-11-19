@@ -1,0 +1,7 @@
+10 REMark SNLTCP v2 RESET/HELLO probe: start the new host daemon first
+20 INPUT "Assembled link probe filename: ";f$
+30 OPEN_IN #3,f$:n=FLEN(#3):CLOSE #3
+40 IF n<=0 THEN STOP
+50 p=RESPR(n)
+60 LBYTES f$,p
+70 CALL p
