@@ -1,0 +1,585 @@
+; SNLTCP Driver 0.1.1 -- TCP OPEN crash isolation build.
+; SPDX-License-Identifier: BSD-2-Clause
+; Copyright 2026 Steve Jennen; see LICENSE for terms.
+; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
+; Load into RESPR, CALL entry. Never overwrite a registered image.
+; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
+; OPEN callbacks are guarded stubs returning ERR.NI in this milestone.
+
+st_error equ      4
+st_serid equ      8
+st_cdb   equ      12
+st_flags equ      16
+st_guard equ      17
+st_stage equ      18
+st_epoch equ      20
+st_snop  equ      28
+st_tcop  equ      32
+
+         bra.s    boot
+         nop
+state    dc.l     $534E5431                 ; +4: diagnostic magic SNT1
+         dc.l     0                        ; +8: last install/remove result
+         dc.l     0                        ; +12: serial channel ID
+         dc.l     0                        ; +16: resolved serial CDB
+         dc.b     0,0,0,0                  ; +20: flags, guard, stage, reserved
+         dc.l     0,0                      ; +24: host epoch
+         dc.l     0,0                      ; +32/+36: SNL/TCP OPEN attempts
+unentry  jmp      remove(pc)                ; entry+40: remove this image
+
+boot     movem.l  d1-d7/a0-a6,-(a7)
+         bsr      init
+         tst.l    d0
+         bne.s    bootret
+         suba.l   a0,a0
+         lea      banner(pc),a1
+         move.w   $D0,a2
+         jsr      (a2)
+         moveq    #0,d0
+bootret  movem.l  (a7)+,d1-d7/a0-a6
+         tst.l    d0
+         rts
+
+; Install guard is also the guard used by both registered callbacks.
+init     lea      state(pc),a5
+         tas      st_guard(a5)
+         bne      lockbusy
+         btst     #3,st_flags(a5)
+         bne      ready
+         tst.b    st_flags(a5)
+         bne      initbusy                  ; incomplete cleanup: remove first
+         clr.l    st_error(a5)
+         lea      cleanerr(pc),a1
+         clr.l    (a1)
+         move.b   #1,st_stage(a5)
+         moveq    #0,d0                     ; MT.INF
+         trap     #1
+         cmpi.l   #$534D5351,(a0)
+         bne      wrongos
+         move.b   $A7(a0),d0
+         andi.b   #$1F,d0
+         cmpi.b   #21,d0
+         bne      wrongos
+         move.b   #2,st_stage(a5)
+         bsr      namescan                  ; refuse an existing SNL registration
+         tst.l    d0
+         bne      initfail
+         move.b   #3,st_stage(a5)
+         lea      sername(pc),a0
+         moveq    #0,d1                     ; serial owner is job zero
+         moveq    #0,d3
+         moveq    #1,d0
+         trap     #2
+         tst.l    d0
+         bne      initfail
+         move.l   a0,st_serid(a5)
+         bset     #0,st_flags(a5)
+         move.b   #4,st_stage(a5)
+         bsr      resolve
+         tst.l    d0
+         bne      initfail
+         move.b   #5,st_stage(a5)
+         bsr      linkinit                  ; RESET/HELLO before publishing devices
+         tst.l    d0
+         bne      initfail
+         bsr      setlinks
+         move.b   #6,st_stage(a5)
+         lea      snlbase+24(pc),a0
+         moveq    #$22,d0                   ; MT.LDD
+         trap     #1
+         tst.l    d0
+         bne      initfail
+         bset     #1,st_flags(a5)
+         move.b   #7,st_stage(a5)
+         lea      tcpbase+24(pc),a0
+         moveq    #$20,d0                   ; MT.LIOD
+         trap     #1
+         tst.l    d0
+         bne      initfail
+         bset     #2,st_flags(a5)
+         bset     #3,st_flags(a5)
+         move.b   #8,st_stage(a5)
+ready    moveq    #0,d0
+         bra      initdone
+wrongos  moveq    #-19,d0
+         bra.s    initfail
+initbusy moveq    #-9,d0
+         bra.s    initdone
+initfail move.l   d0,st_error(a5)
+         bsr      cleanup                   ; reverse only the completed steps
+         lea      cleanerr(pc),a1
+         move.l   d0,(a1)
+         move.l   st_error(a5),d0           ; preserve the original failure code
+initdone move.l   d0,st_error(a5)
+         clr.b    st_guard(a5)
+         tst.l    d0
+         rts
+lockbusy moveq    #-9,d0                    ; do not release another caller's lock
+         rts
+
+; A0=sysvars. Directory lists point at the +$18 access-layer link.
+; Existing SNL driver means either old SNL or another SNLTCP image: reject.
+namescan move.l   $48(a0),a1
+         move.w   #255,d2
+scanloop move.l   a1,d0
+         beq.s    scanok
+         btst     #0,d0
+         bne.s    scanbad
+         cmpi.w   #3,$24(a1)                ; current directory name length
+         bne.s    scannext
+         move.l   $26(a1),d0
+         andi.l   #$DFDFDF00,d0
+         cmpi.l   #$534E4C00,d0
+         beq.s    scanbusy
+scannext move.l   (a1),a1
+         dbra     d2,scanloop
+scanbad  moveq    #-13,d0                   ; malformed/cyclic/overlong list
+         rts
+scanbusy moveq    #-9,d0
+         rts
+scanok   moveq    #0,d0
+         rts
+
+resolve  moveq    #0,d0
+         trap     #1
+         move.l   st_serid(a5),d0
+         andi.l   #$FFFF,d0
+         lsl.l    #2,d0
+         move.l   $78(a0),a1
+         move.l   0(a1,d0.l),a1
+         move.l   a1,d0
+         beq.s    resbad
+         btst     #0,d0
+         bne.s    resbad
+         move.l   4(a1),a2
+         move.l   a2,d0
+         beq.s    resbad
+         btst     #0,d0
+         bne.s    resbad
+         move.l   4(a2),d0
+         beq.s    resbad
+         btst     #0,d0
+         bne.s    resbad
+         move.l   a1,st_cdb(a5)
+         moveq    #0,d0
+         rts
+resbad   moveq    #-13,d0
+         rts
+
+; Only runtime callback addresses require relocation. All other code is PC-relative.
+setlinks lea      snlbase(pc),a1
+         lea      snlio(pc),a2
+         move.l   a2,$1C(a1)
+         lea      snlopen(pc),a2
+         move.l   a2,$20(a1)
+         lea      devclose(pc),a2
+         move.l   a2,$24(a1)
+         lea      notimpl(pc),a2
+         move.l   a2,$34(a1)
+         lea      state(pc),a2
+         move.l   a2,$48(a1)
+         lea      tcpbase(pc),a1
+         lea      snlio(pc),a2
+         move.l   a2,$1C(a1)
+         lea      tcpopen(pc),a2
+         move.l   a2,$20(a1)
+         lea      devclose(pc),a2
+         move.l   a2,$24(a1)
+         lea      state(pc),a2
+         move.l   a2,$28(a1)
+         rts
+
+; Resident code stays in RESPR even after removal. No channels succeed yet.
+remove   movem.l  d1-d7/a0-a6,-(a7)
+         lea      state(pc),a5
+         tas      st_guard(a5)
+         bne.s    rembusy
+         bclr     #3,st_flags(a5)
+         bsr      cleanup
+         move.l   d0,st_error(a5)
+         lea      cleanerr(pc),a1
+         move.l   d0,(a1)
+         clr.b    st_guard(a5)
+         bra.s    remret
+rembusy  moveq    #-9,d0
+remret   movem.l  (a7)+,d1-d7/a0-a6
+         tst.l    d0
+         rts
+
+; Leave flags/resources intact on cleanup failure so removal can be retried.
+cleanup  btst     #2,st_flags(a5)
+         beq.s    dropsnl
+         lea      tcpbase+24(pc),a0
+         moveq    #$21,d0                   ; MT.RIOD
+         trap     #1
+         tst.l    d0
+         bne      dropend
+         bclr     #2,st_flags(a5)
+         lea      tcpbase+24(pc),a1
+         clr.l    (a1)
+dropsnl  btst     #1,st_flags(a5)
+         beq.s    dropport
+         lea      snlbase+24(pc),a0
+         moveq    #$23,d0                   ; MT.RDD
+         trap     #1
+         tst.l    d0
+         bne      dropend
+         bclr     #1,st_flags(a5)
+         lea      snlbase+24(pc),a1
+         clr.l    (a1)
+dropport btst     #0,st_flags(a5)
+         beq.s    dropok
+         move.l   st_serid(a5),a0
+         moveq    #2,d0
+         trap     #2
+         tst.l    d0
+         bne.s    dropend
+         bclr     #0,st_flags(a5)
+         clr.l    st_serid(a5)
+         clr.l    st_cdb(a5)
+         clr.l    st_epoch(a5)
+         clr.l    st_epoch+4(a5)
+dropok   moveq    #0,d0
+dropend  rts
+
+; The following wrappers preserve the original SNL TAS-before-stack-switch rule.
+; No file/socket requests occur here yet. Counters prove which entry was called.
+snlopen  move.l   a2,-(a7)
+         lea      state(pc),a2
+         tas      st_guard(a2)
+         bne      entbusy
+         lea      stacktop(pc),a2
+         move.l   a7,-(a2)
+         move.l   a2,a7
+         movem.l  d1-d7/a0-a6,-(a7)
+         lea      state(pc),a5
+         addq.l   #1,st_snop(a5)
+         bra      stubni
+
+tcpopen  cmpi.w   #4,(a0)
+         bcs.s    notfound
+         move.l   2(a0),d0
+         andi.l   #$DFDFDFFF,d0
+         cmpi.l   #$5443505F,d0
+         bne.s    notfound
+         move.l   a2,-(a7)
+         lea      state(pc),a2
+         tas      st_guard(a2)
+         bne      entbusy
+; Diagnostic stub: only four extra supervisor-stack bytes, no stack switch.
+; Keep the TAS guard. SNL's hardware-tested entry remains unchanged.
+         addq.l   #1,st_tcop(a2)
+         clr.b    st_guard(a2)
+         move.l   (a7)+,a2
+         moveq    #-19,d0
+         rts
+notfound moveq    #-7,d0
+         rts
+snlio    move.l   a2,-(a7)
+         lea      state(pc),a2
+         tas      st_guard(a2)
+         bne.s    entbusy
+         lea      stacktop(pc),a2
+         move.l   a7,-(a2)
+         move.l   a2,a7
+         movem.l  d1-d7/a0-a6,-(a7)
+stubni   moveq    #-19,d0
+         lea      state(pc),a2
+         clr.b    st_guard(a2)
+         movem.l  (a7)+,d1-d7/a0-a6
+         move.l   (a7),a7
+         move.l   (a7)+,a2
+         tst.l    d0
+         rts
+entbusy  move.l   (a7)+,a2
+         moveq    #-1,d0                    ; no bytes sent: safe OS retry
+         rts
+notimpl  moveq    #-19,d0
+         rts
+devclose moveq    #0,d0
+         rts                               ; no successful channels in this build
+
+; Installation-only handshake, from BASIC before driver registration.
+; Uses ordinary serial traps here; resident callbacks never nest TRAP #3.
+linkinit move.l   st_serid(a5),a0
+         lea      request(pc),a2
+         move.b   #1,2(a2)
+         move.b   #1,4(a2)
+         moveq    #8,d4
+         bsr      sendfrm
+         tst.l    d0
+         bne      linkret
+         bsr      recvfrm
+         tst.l    d0
+         bne      linkret
+         bsr      check
+         tst.l    d0
+         bne      linkret
+         lea      rxbuf+8(pc),a1
+         lea      st_epoch(a5),a2
+         moveq    #7,d2
+savepoch move.b   (a1)+,(a2)+
+         dbra     d2,savepoch
+         lea      request(pc),a2
+         clr.b    2(a2)
+         move.b   #2,4(a2)
+         moveq    #8,d4
+         bsr      sendfrm
+         tst.l    d0
+         bne      linkret
+         bsr      recvfrm
+         tst.l    d0
+         bne      linkret
+         bsr      check
+         tst.l    d0
+         bne      linkret
+         lea      rxbuf+8(pc),a1
+         lea      st_epoch(a5),a2
+         moveq    #7,d2
+cmpepoch cmpm.b   (a1)+,(a2)+
+         dbne     d2,cmpepoch
+         bne.s    linkbad
+         moveq    #0,d0
+         bra.s    linkret
+linkbad  moveq    #-13,d0
+linkret  rts
+
+; Verify expected link reply, sequence bytes, status and negotiated limit.
+; recvfrm already checked framing, declared length, version and CRC.
+check    cmpi.w   #18,d4
+         bne.s    checkbad
+         lea      rxbuf(pc),a1
+         tst.b    1(a1)
+         bne.s    checkbad
+         lea      request(pc),a2
+         move.b   2(a2),d0
+         ori.b    #$80,d0
+         cmp.b    2(a1),d0
+         bne.s    checkbad
+         move.b   3(a2),d0
+         cmp.b    3(a1),d0
+         bne.s    checkbad
+         move.b   4(a2),d0
+         cmp.b    4(a1),d0
+         bne.s    checkbad
+         tst.b    5(a1)
+         bne.s    checkbad
+         cmpi.w   #520,16(a1)
+         bne.s    checkbad
+         moveq    #0,d0
+         rts
+checkbad moveq    #-13,d0
+         rts
+
+; Encode one complete body with table CRC, then block-send the frame.
+; In A0=serial channel, A2=body, D4.W=8..528 body bytes (header+payload).
+; Out D0=status. Preserves D2-D7/A0-A6. Never retransmits a request.
+sendfrm  movem.l  d2-d7/a0-a6,-(a7)
+         cmpi.w   #8,d4
+         blo      sendbad
+         cmpi.w   #528,d4
+         bhi      sendbad
+         lea      txbuf(pc),a1
+         lea      crctab(pc),a3
+         move.b   #$7E,(a1)+
+         move.w   #$FFFF,d7
+         subq.w   #1,d4
+sendbyte moveq    #0,d1
+         move.b   (a2)+,d1
+         bsr      tablecrc
+         bsr      putesc
+         dbra     d4,sendbyte
+         move.w   d7,d1
+         lsr.w    #8,d1
+         bsr      putesc
+         move.w   d7,d1
+         bsr      putesc
+         move.b   #$7E,(a1)+
+         lea      txbuf(pc),a2
+         suba.l   a2,a1
+         move.l   a1,d2
+         move.l   a2,a1
+sendpart movem.l  d2-d7/a0-a6,-(a7)
+         moveq    #100,d3
+         moveq    #7,d0                    ; IO.SSTRG
+         trap     #3
+         movem.l  (a7)+,d2-d7/a0-a6
+         tst.l    d0
+         bne.s    sendexit
+         tst.w    d1
+         beq.s    sendbad
+         cmp.w    d2,d1
+         bhi.s    sendbad
+         sub.w    d1,d2
+         adda.w   d1,a1
+         tst.w    d2
+         bne.s    sendpart
+         moveq    #0,d0
+         bra.s    sendexit
+sendbad  moveq    #-13,d0
+sendexit movem.l  (a7)+,d2-d7/a0-a6
+         rts
+
+; Read one v2 frame. CRC checked once the bounded body is complete.
+; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
+; Preserves D2-D3/D5-D7/A0-A1/A3-A6. 10-second whole-frame deadline.
+recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
+         lea      rxbuf(pc),a4
+         lea      crctab(pc),a3
+         moveq    #-1,d4
+         bsr      clock
+         move.l   d0,d6
+readraw  bsr      clock
+         sub.l    d6,d0
+         cmpi.l   #10,d0
+         bhs      rxfailed
+         movem.l  d2-d7/a0-a6,-(a7)
+         moveq    #5,d3                     ; short byte-read timeout
+         moveq    #1,d0                     ; IO.FBYTE
+         trap     #3
+         movem.l  (a7)+,d2-d7/a0-a6
+         tst.l    d0
+         beq.s    gotbyte
+         cmpi.l   #-1,d0
+         beq      readraw
+         bra      rxexit
+gotbyte  cmpi.b   #$7E,d1
+         beq      endflag
+         tst.w    d4
+         bmi      readraw
+         tst.b    d5
+         bne.s    unescape
+         cmpi.b   #$7D,d1
+         bne.s    store
+         moveq    #1,d5
+         bra      readraw
+unescape clr.b    d5
+         cmpi.b   #$5D,d1
+         beq.s    xorbyte
+         cmpi.b   #$5E,d1
+         bne.s    discard
+xorbyte  eori.b   #$20,d1
+store    cmpi.w   #530,d4
+         bhs.s    discard
+         move.b   d1,(a2)+
+         addq.w   #1,d4
+         bra      readraw
+discard  moveq    #-1,d4
+         bra      readraw
+endflag  cmpi.w   #10,d4
+         blt      newframe
+         tst.b    d5
+         bne      newframe
+         cmpi.b   #2,(a4)
+         bne      newframe
+         move.w   6(a4),d0
+         cmpi.w   #520,d0
+         bhi      newframe
+         addi.w   #10,d0
+         cmp.w    d4,d0
+         bne      newframe
+         move.l   a4,a2
+         move.w   d4,d3
+         subq.w   #1,d3
+         move.w   #$FFFF,d7
+rxcrc    moveq    #0,d1
+         move.b   (a2)+,d1
+         bsr      tablecrc
+         dbra     d3,rxcrc
+         tst.w    d7
+         bne.s    newframe
+         move.l   a4,a2
+         subq.w   #2,d4
+         moveq    #0,d0
+         bra.s    rxexit
+newframe moveq    #0,d4
+         moveq    #0,d5
+         move.l   a4,a2
+         bra      readraw
+rxfailed moveq    #-13,d0
+rxexit   movem.l  (a7)+,d2-d3/d5-d7/a0-a1/a3-a6
+         rts
+
+clock    movem.l  d1-d3/a0-a3,-(a7)
+         moveq    #$13,d0
+         trap     #1
+         move.l   d1,d0
+         movem.l  (a7)+,d1-d3/a0-a3
+         rts
+
+tablecrc move.w   d7,d0
+         lsr.w    #8,d0
+         eor.w    d1,d0
+         andi.w   #$FF,d0
+         add.w    d0,d0
+         lsl.w    #8,d7
+         move.w   0(a3,d0.w),d2
+         eor.w    d2,d7
+         rts
+
+putesc   cmpi.b   #$7D,d1
+         beq.s    escape
+         cmpi.b   #$7E,d1
+         bne.s    putraw
+escape   move.b   #$7D,(a1)+
+         eori.b   #$20,d1
+putraw   move.b   d1,(a1)+
+         rts
+
+; Linkage blocks use the documented $18-byte task prefix.
+snlbase  ds.b     24
+         dc.l     0,0,0,0                  ; +18 link, IO, OPEN, CLOSE
+         dc.l     0,0,0,0                  ; +28 slave, spare, name hook, FORMAT
+         dc.l     $28                      ; +38 PDB size
+         dc.w     3
+         dc.b     'SNL',0                  ; +3C current name
+         dc.w     3
+         dc.b     'SNL',0                  ; +42 real name
+         dc.l     0                        ; +48 shared state pointer
+tcpbase  ds.b     24
+         dc.l     0,0,0,0                  ; +18 link, IO, OPEN, CLOSE
+         dc.l     0                        ; +28 shared state pointer
+cleanerr dc.l     0                        ; separate rollback/removal failure
+sername  dc.w     7
+         dc.b     'SER2IDR',0
+request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
+banner   dc.w     62
+         dc.b     'SNLTCP Driver 0.1.1  BSD 2-clause',10
+         dc.b     'Copyright 2026 Steve Jennen',10
+txbuf    ds.b     1062
+rxbuf    ds.b     530
+         ds.b     4096
+stacktop equ      *
+crctab   dc.w     $0000,$1021,$2042,$3063,$4084,$50A5,$60C6,$70E7
+         dc.w     $8108,$9129,$A14A,$B16B,$C18C,$D1AD,$E1CE,$F1EF
+         dc.w     $1231,$0210,$3273,$2252,$52B5,$4294,$72F7,$62D6
+         dc.w     $9339,$8318,$B37B,$A35A,$D3BD,$C39C,$F3FF,$E3DE
+         dc.w     $2462,$3443,$0420,$1401,$64E6,$74C7,$44A4,$5485
+         dc.w     $A56A,$B54B,$8528,$9509,$E5EE,$F5CF,$C5AC,$D58D
+         dc.w     $3653,$2672,$1611,$0630,$76D7,$66F6,$5695,$46B4
+         dc.w     $B75B,$A77A,$9719,$8738,$F7DF,$E7FE,$D79D,$C7BC
+         dc.w     $48C4,$58E5,$6886,$78A7,$0840,$1861,$2802,$3823
+         dc.w     $C9CC,$D9ED,$E98E,$F9AF,$8948,$9969,$A90A,$B92B
+         dc.w     $5AF5,$4AD4,$7AB7,$6A96,$1A71,$0A50,$3A33,$2A12
+         dc.w     $DBFD,$CBDC,$FBBF,$EB9E,$9B79,$8B58,$BB3B,$AB1A
+         dc.w     $6CA6,$7C87,$4CE4,$5CC5,$2C22,$3C03,$0C60,$1C41
+         dc.w     $EDAE,$FD8F,$CDEC,$DDCD,$AD2A,$BD0B,$8D68,$9D49
+         dc.w     $7E97,$6EB6,$5ED5,$4EF4,$3E13,$2E32,$1E51,$0E70
+         dc.w     $FF9F,$EFBE,$DFDD,$CFFC,$BF1B,$AF3A,$9F59,$8F78
+         dc.w     $9188,$81A9,$B1CA,$A1EB,$D10C,$C12D,$F14E,$E16F
+         dc.w     $1080,$00A1,$30C2,$20E3,$5004,$4025,$7046,$6067
+         dc.w     $83B9,$9398,$A3FB,$B3DA,$C33D,$D31C,$E37F,$F35E
+         dc.w     $02B1,$1290,$22F3,$32D2,$4235,$5214,$6277,$7256
+         dc.w     $B5EA,$A5CB,$95A8,$8589,$F56E,$E54F,$D52C,$C50D
+         dc.w     $34E2,$24C3,$14A0,$0481,$7466,$6447,$5424,$4405
+         dc.w     $A7DB,$B7FA,$8799,$97B8,$E75F,$F77E,$C71D,$D73C
+         dc.w     $26D3,$36F2,$0691,$16B0,$6657,$7676,$4615,$5634
+         dc.w     $D94C,$C96D,$F90E,$E92F,$99C8,$89E9,$B98A,$A9AB
+         dc.w     $5844,$4865,$7806,$6827,$18C0,$08E1,$3882,$28A3
+         dc.w     $CB7D,$DB5C,$EB3F,$FB1E,$8BF9,$9BD8,$ABBB,$BB9A
+         dc.w     $4A75,$5A54,$6A37,$7A16,$0AF1,$1AD0,$2AB3,$3A92
+         dc.w     $FD2E,$ED0F,$DD6C,$CD4D,$BDAA,$AD8B,$9DE8,$8DC9
+         dc.w     $7C26,$6C07,$5C64,$4C45,$3CA2,$2C83,$1CE0,$0CC1
+         dc.w     $EF1F,$FF3E,$CF5D,$DF7C,$AF9B,$BFBA,$8FD9,$9FF8
+         dc.w     $6E17,$7E36,$4E55,$5E74,$2E93,$3EB2,$0ED1,$1EF0
+         end

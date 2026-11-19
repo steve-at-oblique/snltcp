@@ -21,6 +21,14 @@ now reported PASS for that probe on QIMSI Gold USB / SMSQ/E 3.43, with the
 40 MHz FPGA 68000. The next step remains resident installation and direct
 serial dispatch; file/socket operations are not yet hardware validated.
 
+The next source milestone is now implemented in `driver/snltcp_asm`: resident
+installation, job-zero serial ownership, separate SNL/TCP registrations, the
+shared TAS guard and private stack, diagnostics, rollback and removal. It reuses
+the proven probe framing for the installation handshake. See
+`RESIDENT_INSTALLER.md` for the hardware test. Device OPEN operations currently
+return not implemented. Direct serial dispatch from resident driver context and
+actual file/socket request adaptation are the next implementation work.
+
 1. Define the shared wire contract before editing the two driver transports.
    Use TCP framing as the starting point. Reserve separate file and socket
    operation spaces, define maximum payloads and sequence/error semantics,

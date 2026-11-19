@@ -30,6 +30,11 @@ Only the new daemon should own the host port. Stop standalone SNL and TCP
 daemons first. There is currently no success banner: the daemon waits for
 requests. Ctrl-C stops it and releases the port and backend handles.
 
+You can instead put the serial settings and SNL drive mappings in
+`snltcp_config.json`, following `snltcp_config.example.json`. Then run
+`python3 -m host --check-config` to validate without opening serial, followed
+by `python3 -m host`. An explicit `--config filename.json` selects another file.
+
 ## QL setup and run
 
 1. Transfer `driver/linkprobe_asm` and `tools/linkprobe_bas` to the QL using

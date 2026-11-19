@@ -1,0 +1,9 @@
+{
+  "serial_port": "/dev/ttyACM0",
+  "baud_rate": 9600,
+  "stop_bits": 2,
+  "rtscts": false,
+  "drives": {
+    "1": "./drive1"
+  }
+}

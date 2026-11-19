@@ -7,3 +7,7 @@ dist/
 
 # Local reference sources; the new driver lives outside this directory.
 /components/
+
+# Machine-local settings and exported drive contents.
+/snltcp_config.json
+/drive[1-8]/

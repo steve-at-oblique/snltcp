@@ -1,0 +1,18 @@
+10 REMark SNLTCP resident installer milestone: old SNL/TCP drivers disabled
+20 INPUT "Assembled SNLTCP driver filename: ";f$
+30 OPEN_IN #3,f$:n=FLEN(#3):CLOSE #3
+40 IF n<=0 THEN STOP
+50 p=RESPR(n)
+60 LBYTES f$,p
+70 CALL p
+80 REMark If CALL reports an error, use GO TO 100 to inspect diagnostics
+100 PRINT "Install result: ";PEEK_L(p+8)
+110 PRINT "Flags: ";PEEK(p+20);" (expected 15)"
+120 PRINT "Stage: ";PEEK(p+22);" (expected 8)"
+130 PRINT "Serial ID: ";PEEK_L(p+12);"; CDB: ";PEEK_L(p+16)
+140 PRINT "SNL OPEN attempts: ";PEEK_L(p+32)
+150 PRINT "TCP OPEN attempts: ";PEEK_L(p+36)
+160 IF PEEK_L(p+8)<>0 OR PEEK(p+20)<>15 THEN PRINT "FAIL: installation incomplete":STOP
+170 PRINT "Installed: two registrations and one shared serial channel."
+180 PRINT "This build returns NOT IMPLEMENTED for SNL/TCP opens."
+190 PRINT "To remove: u=p+40: CALL u"

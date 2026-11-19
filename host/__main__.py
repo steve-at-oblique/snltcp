@@ -1,31 +1,49 @@
 """Run the SNLTCP host daemon: python3 -m host --help."""
 import argparse
+import json
 from pathlib import Path
 import sys
 
 from .dispatcher import Dispatcher, serve
+from .config import load_config, serial_settings, validate
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    transport = parser.add_mutually_exclusive_group(required=True)
+    transport = parser.add_mutually_exclusive_group()
     transport.add_argument('--port', help='serial device, e.g. /dev/ttyACM0')
     transport.add_argument('--stdio', action='store_true', help='binary framed stdin/stdout harness')
-    parser.add_argument('--drive', action='append', required=True, metavar='N=PATH')
-    parser.add_argument('--baud', type=int, default=9600)
-    parser.add_argument('--rtscts', action='store_true')
-    args = parser.parse_args()
-    drives = {}
-    for value in args.drive:
-        number, sep, path = value.partition('=')
-        if not sep or number not in '12345678' or len(number) != 1 or not Path(path).is_dir():
-            parser.error('--drive requires N=existing-directory, with N from 1 to 8')
-        if number in drives:
-            parser.error('duplicate drive number')
-        drives[number] = path
-    if args.baud <= 0:
-        parser.error('--baud must be positive')
+    parser.add_argument('--config', help='JSON settings; defaults to snltcp_config.json if present')
+    parser.add_argument('--check-config', action='store_true', help='validate and print settings without opening serial')
+    parser.add_argument('--drive', action='append', default=[], metavar='N=PATH')
+    parser.add_argument('--baud', type=int)
+    parser.add_argument('--stop-bits', type=float, choices=(1, 1.5, 2))
+    parser.add_argument('--rtscts', action=argparse.BooleanOptionalAction, default=None)
+    args = parser.parse_args(argv)
     try:
+        config_path = args.config
+        if config_path is None and not args.stdio and Path('snltcp_config.json').exists():
+            config_path = 'snltcp_config.json'
+        config = load_config(config_path) if config_path else {}
+        overrides = {}
+        for value in args.drive:
+            number, sep, path = value.partition('=')
+            if not sep or number not in tuple('12345678') or not path.strip():
+                parser.error('--drive requires N=existing-directory, with N from 1 to 8')
+            if number in overrides:
+                parser.error('duplicate --drive number')
+            overrides[number] = path
+        config['drives'] = dict(config.get('drives', {}), **overrides)
+        for option, field in [('port', 'serial_port'), ('baud', 'baud_rate'),
+                              ('stop_bits', 'stop_bits'), ('rtscts', 'rtscts')]:
+            value = getattr(args, option)
+            if value is not None:
+                config[field] = value
+        config = validate(config, require_serial=not args.stdio)
+        if args.check_config:
+            print(json.dumps(config, indent=2))
+            return 0
+        drives = config['drives']
         if args.stdio:
             class StandardPort:
                 read = staticmethod(sys.stdin.buffer.read)
@@ -41,9 +59,7 @@ def main():
                 import serial
             except ImportError:
                 parser.error('serial mode requires: python3 -m pip install -r host/requirements.txt')
-            with serial.Serial(args.port, baudrate=args.baud, bytesize=8, parity='N',
-                               stopbits=2, rtscts=args.rtscts, xonxoff=False,
-                               dsrdtr=False, timeout=None, write_timeout=10) as port:
+            with serial.Serial(**serial_settings(config)) as port:
                 serve(port, Dispatcher(drives))
     except KeyboardInterrupt:
         return 0
