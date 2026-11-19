@@ -96,8 +96,14 @@ Version 0.1.5 adds copying to a new SNL file, including block writes, QDOS
 header attributes, and flush. The 0.1.4 daemon already supports these requests.
 `COPY WIN1_error_txt TO SNL6_error_txt` passed on QIMSI.
 The assembled driver passed emulator checks for binary data and header
-round trips. Overwrite, line input, and TCP
-operations are still pending.
+round trips.
+
+Version 0.1.6 adds SNL overwrite mode using the existing 0.1.4 daemon.
+On QIMSI, try `COPY_O WIN1_error_txt TO SNL6_error_txt` with a disposable
+existing destination. A shorter source should replace the entire old file.
+On QIMSI, copying a smaller file over the first file succeeded and the
+reported byte count matched the smaller file. Line input and TCP operations
+are still pending.
 
 ## Run the host
 

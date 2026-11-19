@@ -1,10 +1,10 @@
-; SNLTCP Driver 0.1.5 -- guarded resident HELLO milestone.
+; SNLTCP Driver 0.1.6 -- guarded resident HELLO milestone.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
 ; Load into RESPR, CALL entry. Never overwrite a registered image.
 ; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
-; SNL supports reading and creating files. TCP OPEN remains a stub.
+; SNL supports reading, creating and overwriting files. TCP OPEN remains a stub.
 
 st_error equ      4
 st_serid equ      8
@@ -338,6 +338,8 @@ fileopen cmpi.b   #4,$1C(a0)
          cmpi.b   #1,$1C(a0)
          beq.s    fnamed
          cmpi.b   #2,$1C(a0)
+         beq.s    fnamed
+         cmpi.b   #3,$1C(a0)
          bne      fileni
 fnamed   equ      *
          tst.w    $32(a0)
@@ -496,21 +498,21 @@ fadvance add.l    d2,$20(a5)
          moveq    #0,d0
          rts
 
-; Writable channels were created with OPEN_NEW. Read-only modes keep their
-; original access byte in private storage even if QDOS sees an exclusive CDB.
-fwrite   cmpi.b   #2,$78(a5)
-         bne      fwro
+; Only original open modes 2 (new) and 3 (overwrite) have bit 1 set.
+; The private mode byte preserves permissions when QDOS sees an exclusive CDB.
+fwrite   btst     #1,$78(a5)
+         beq      fwro
          moveq    #0,d3
          move.w   d2,d3
          bra.s    fwstart
-fsave    cmpi.b   #2,$78(a5)
-         bne      fwro
+fsave    btst     #1,$78(a5)
+         beq      fwro
          tst.l    d2
          bmi      fparam
          move.l   d2,d3
          bra.s    fwstart
-fwbyte   cmpi.b   #2,$78(a5)
-         bne      fwro
+fwbyte   btst     #1,$78(a5)
+         beq      fwro
          move.l   a1,-(a7)
          move.l   d1,-(a7)
          lea      3(a7),a1
@@ -567,8 +569,8 @@ fwfull   moveq    #-11,d0                 ; disk full, no progress
 fwro     moveq    #-20,d0
          rts
 
-fsethdr  cmpi.b   #2,$78(a5)
-         bne.s    fwro
+fsethdr  btst     #1,$78(a5)
+         beq.s    fwro
          cmpi.w   #14,d2
          bcs      fhdshort
          lea      request(pc),a2
@@ -1097,7 +1099,7 @@ request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 0.1.5  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 0.1.6  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 rxbuf    ds.b     530
