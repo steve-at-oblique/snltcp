@@ -171,7 +171,7 @@ class InstallerTests(unittest.TestCase):
         banner = cpu.symbols['banner']
         size = cpu.load(banner, 2)
         self.assertEqual(bytes(cpu.mem[banner + 2:banner + 2 + size]),
-                         b'SNLTCP Driver 0.1.2  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
+                         b'SNLTCP Driver 0.1.3  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
         before = dict(cpu.reg)
         self.assertEqual(cpu.run('boot'), 0)
         for register, value in before.items():

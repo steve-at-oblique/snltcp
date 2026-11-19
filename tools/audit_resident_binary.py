@@ -1,4 +1,4 @@
-"""Execute a 0.1.2 binary with simulated SMSQ/E traps and direct serial I/O.
+"""Execute a resident driver binary with simulated SMSQ/E traps and direct serial I/O.
 
 Requires tools/requirements-audit.txt. This checks real 68000 instructions,
 not real QIMSI interrupts or the actual SMSQ/E trap implementation.
@@ -21,7 +21,8 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        assert b'SNLTCP Driver 0.1.2 ' in binary, 'expected 0.1.2 binary'
+        self.files_supported = b'SNLTCP Driver 0.1.3 ' in binary
+        assert self.files_supported or b'SNLTCP Driver 0.1.2 ' in binary
         self.base, self.stop = 0x100000, 0xa0000
         self.user_sp, self.super_sp = 0x90000, 0x70000
         self.sysvars, self.table, self.cdb, self.driver = 0x28000, 0x32000, 0x34000, 0x35000
@@ -37,6 +38,7 @@ class Audit:
         self.store(self.cdb + 4, self.driver)
         self.store(self.driver + 4, 0x36000)
         self.u.mem_write(0xd0, b'\x60\x00')
+        self.directory = Path(directory)
         self.backend = Dispatcher({'1': directory})
         self.decoder, self.queue = Decoder(), deque()
         self.frames, self.direct_calls, self.trap3_calls = [], 0, 0
@@ -141,6 +143,8 @@ class Audit:
         if pc == 0x6000:
             self.write('d0', 0)
             self.rts()
+        elif pc in (0x6200, 0x6300):
+            self.rts()  # simulated filesystem unlink and common-heap release
         elif pc == 0x36000:
             self.serial(direct=True)
             self.rts()
@@ -152,8 +156,8 @@ class Audit:
             self.write('pc', destination)
             self.super_return = None
 
-    def run(self, offset, expected):
-        self.write('sr', 0)
+    def run(self, offset, expected, outputs=(), supervisor=False):
+        self.write('sr', 0x2000 if supervisor else 0)
         self.write('a7', self.user_sp)
         self.store(self.user_sp, self.stop)
         before = {name: self.read(name) for name in
@@ -161,10 +165,42 @@ class Audit:
         self.u.emu_start(self.base + offset, self.stop, count=1000000)
         assert self.read('pc') == self.stop, 'instruction budget exhausted'
         assert self.read('a7') == self.user_sp + 4
-        assert self.read('sr') & 0x2000 == 0
+        assert bool(self.read('sr') & 0x2000) == supervisor
         assert self.read('d0') == expected & 0xffffffff
-        assert all(self.read(name) == value for name, value in before.items()), 'register corruption'
+        assert all(self.read(name) == value for name, value in before.items() if name not in outputs), 'register corruption'
         assert bytes(self.u.mem_read(self.base + 21, 1)) == b'\x00'
+
+    def check_file(self):
+        payload = bytes(range(256)) * 2 + b'end'
+        (self.directory / 'sample_bin').write_bytes(payload)
+        # ROM vectors are signed words. Use an even address in low memory.
+        self.u.mem_write(0xd4, bytes.fromhex('6200'))
+        self.u.mem_write(0xc2, bytes.fromhex('6300'))
+        link = self.load(self.sysvars + 0x48)
+        io, op, close = (self.load(link + index) - self.base for index in (4, 8, 12))
+        cdb, pdb = 0x38000, 0x39000
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.write('a6', self.sysvars)
+        self.u.mem_write(pdb + 0x14, b'\x01')
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.u.mem_write(cdb + 0x1c, b'\x01')
+        self.u.mem_write(cdb + 0x32, b'\x00\x07missing')
+        self.run(op, -7, supervisor=True)
+        self.u.mem_write(cdb + 0x32, b'\x00\x0asample_bin')
+        self.run(op, 0, supervisor=True)
+        self.run(40, -9)
+        self.write('a1', 0x3a000)
+        self.write('d0', 3)
+        self.write('d2', len(payload) + 1)
+        self.run(io, -10, outputs=('a1', 'd1'), supervisor=True)
+        assert self.read('d1') == len(payload)
+        assert self.read('a1') == 0x3a000 + len(payload)
+        assert bytes(self.u.mem_read(0x3a000, len(payload))) == payload
+        self.run(close, 0, supervisor=True)
+        assert not self.backend.files.sessions
+        assert [f.operation for f in self.frames if f.service == 1] == [1, 1, 2, 2, 4]
+        print('PASS: missing file, OPEN, multi-frame READ/EOF, removal guard, CLOSE')
 
     def check(self):
         self.run(0, 0)
@@ -189,6 +225,8 @@ class Audit:
         assert self.load(self.base + 56) == 3
         print('PASS: install, resident HELLO twice, timeout, blocked retry, remove, reinstall, HELLO')
         print(f'Direct serial calls: {self.direct_calls}; managed install serial calls: {self.trap3_calls}')
+        if self.files_supported:
+            self.check_file()
         self.backend.close()
 
 

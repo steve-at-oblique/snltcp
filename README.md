@@ -69,6 +69,23 @@ result 0 and successes 1. A second call passed with successes 2, link blocked 0,
 flags 15 and unchanged serial ID/CDB; see
 [the resident HELLO instructions](docs/RESIDENT_HELLO.md).
 
+Version 0.1.3 adds read-only SNL file operations over the resident transport.
+The assembled driver passed the local 68000 audit against the Python daemon.
+For the QIMSI smoke test, put a file named `test_txt` containing an uppercase
+`A` in drive 1. Assemble `driver/snltcp_asm` under a fresh filename, install it
+with `tools/install_bas`, and confirm the 0.1.3 driver banner. Enter:
+
+```basic
+OPEN_IN #3,"SNL1_test_txt"
+BGET #3,b
+PRINT b
+CLOSE #3
+```
+
+The QIMSI smoke test passed with the expected first byte, 65. This milestone supports pending, byte input,
+string input and close. Writes, directory listings, line input, file metadata
+and TCP application operations are still pending.
+
 ## Run the host
 
 The new `host/` package runs independently of the ignored `components/` references.
@@ -97,7 +114,8 @@ Edit `snltcp_config.json` with your serial port and SNL drive directories:
 ```
 
 Drive directories must already exist. Relative JSON drive paths are resolved
-against the directory containing the config file. The machine-local
+against the directory containing the config file. For example,
+`"1": "../other-tree/drive1"` maps SNL1 to a directory in a sibling tree. The machine-local
 `snltcp_config.json` and top-level `drive1/` through `drive8/` are ignored by Git;
 the example config is tracked. Existing SNL/TCP serial and `drives` keys use
 the same spelling. `trace` and `channel_stats` are supported boolean settings;

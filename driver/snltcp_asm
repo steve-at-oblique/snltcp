@@ -1,10 +1,10 @@
-; SNLTCP Driver 0.1.2 -- guarded resident HELLO milestone.
+; SNLTCP Driver 0.1.3 -- guarded resident HELLO milestone.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
 ; Load into RESPR, CALL entry. Never overwrite a registered image.
 ; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
-; OPEN callbacks are guarded stubs returning ERR.NI in this milestone.
+; SNL supports read-only file channels. TCP OPEN remains a stub.
 
 st_error equ      4
 st_serid equ      8
@@ -186,14 +186,14 @@ setlinks lea      snlbase(pc),a1
          move.l   a2,$1C(a1)
          lea      snlopen(pc),a2
          move.l   a2,$20(a1)
-         lea      devclose(pc),a2
+         lea      snlclose(pc),a2
          move.l   a2,$24(a1)
          lea      notimpl(pc),a2
          move.l   a2,$34(a1)
          lea      state(pc),a2
          move.l   a2,$48(a1)
          lea      tcpbase(pc),a1
-         lea      snlio(pc),a2
+         lea      notimpl(pc),a2
          move.l   a2,$1C(a1)
          lea      tcpopen(pc),a2
          move.l   a2,$20(a1)
@@ -208,6 +208,9 @@ remove   movem.l  d1-d7/a0-a6,-(a7)
          lea      state(pc),a5
          tas      st_guard(a5)
          bne.s    rembusy
+         lea      livefile(pc),a1
+         tst.w    (a1)
+         bne      remfiles
          bclr     #3,st_flags(a5)
          bsr      cleanup
          move.l   d0,st_error(a5)
@@ -215,6 +218,7 @@ remove   movem.l  d1-d7/a0-a6,-(a7)
          move.l   d0,(a1)
          clr.b    st_guard(a5)
          bra.s    remret
+remfiles clr.b    st_guard(a5)
 rembusy  moveq    #-9,d0
 remret   movem.l  (a7)+,d1-d7/a0-a6
          tst.l    d0
@@ -257,7 +261,7 @@ dropok   moveq    #0,d0
 dropend  rts
 
 ; The following wrappers preserve the original SNL TAS-before-stack-switch rule.
-; No file/socket requests occur here yet. Counters prove which entry was called.
+; OPEN counters record entry after successful guard acquisition.
 snlopen  move.l   a2,-(a7)
          lea      state(pc),a2
          tas      st_guard(a2)
@@ -268,7 +272,8 @@ snlopen  move.l   a2,-(a7)
          movem.l  d1-d7/a0-a6,-(a7)
          lea      state(pc),a5
          addq.l   #1,st_snop(a5)
-         bra      stubni
+         bsr      fileopen
+         bra      stubout
 
 tcpopen  cmpi.w   #4,(a0)
          bcs.s    notfound
@@ -292,12 +297,26 @@ notfound moveq    #-7,d0
 snlio    move.l   a2,-(a7)
          lea      state(pc),a2
          tas      st_guard(a2)
-         bne.s    entbusy
+         bne      entbusy
          lea      stacktop(pc),a2
          move.l   a7,-(a2)
          move.l   a2,a7
          movem.l  d1-d7/a0-a6,-(a7)
-stubni   moveq    #-19,d0
+         bsr      fileio
+         move.l   d1,(a7)
+         move.l   a1,32(a7)
+         bra.s    stubout
+snlclose move.l   a2,-(a7)
+         lea      state(pc),a2
+         tas      st_guard(a2)
+         bne      entbusy
+         lea      stacktop(pc),a2
+         move.l   a7,-(a2)
+         move.l   a2,a7
+         movem.l  d1-d7/a0-a6,-(a7)
+         bsr      filecl
+stubout  lea      control(pc),a2
+         clr.b    ct_mode(a2)
          lea      state(pc),a2
          clr.b    st_guard(a2)
          movem.l  (a7)+,d1-d7/a0-a6
@@ -312,6 +331,200 @@ notimpl  moveq    #-19,d0
          rts
 devclose moveq    #0,d0
          rts                               ; no successful channels in this build
+
+; Read-only filesystem callbacks. A5 is the filesystem CDB.
+fileopen cmpi.b   #1,$1C(a0)
+         bne      fileni
+         move.w   $32(a0),d2
+         beq      fileni
+         cmpi.w   #36,d2
+         bhi      fileni
+         move.l   a0,a5
+         lea      request(pc),a2
+         move.b   #1,2(a2)
+         move.b   $14(a1),8(a2)
+         move.b   #1,9(a2)
+         move.b   d2,10(a2)
+         addq.w   #3,d2
+         move.w   d2,6(a2)
+         subq.w   #4,d2
+         lea      $34(a5),a0
+         lea      11(a2),a2
+namecopy move.b   (a0)+,(a2)+
+         dbra     d2,namecopy
+         bsr      filex
+         bne      filer
+         tst.b    5(a2)
+         bne      filebad
+         cmpi.w   #16,d4
+         bne      filebad
+         move.l   8(a2),$70(a5)
+         move.l   a1,$74(a5)
+         move.l   12(a2),$24(a5)
+         clr.l    $20(a5)
+         move.w   10(a2),$1E(a5)
+         clr.b    $1C(a5)                   ; prevent shared-CDB cloning
+         lea      livefile(pc),a2
+         addq.w   #1,(a2)
+         moveq    #0,d0
+filer    rts
+fileni   moveq    #-19,d0
+         rts
+
+fileio   move.l   a0,a5
+         moveq    #0,d1
+         cmpi.b   #1,d0
+         beq      freadone
+         tst.b    d0
+         beq      fpending
+         cmpi.b   #3,d0
+         bne      fileni
+         moveq    #0,d3
+         move.w   d2,d3
+         moveq    #0,d7
+freadall tst.w    d3
+         beq      fdone
+         move.w   d3,d6
+         cmpi.w   #512,d6
+         bls.s    fchunk
+         move.w   #512,d6
+fchunk   bsr      fread
+         bne      fresult
+         move.w   6(a2),d2
+         sub.w    d2,d3
+         add.w    d2,d7
+         tst.w    d2
+         beq.s    fallend
+         lea      8(a2),a3
+         subq.w   #1,d2
+fcopy    move.b   (a3)+,(a1)+
+         dbra     d2,fcopy
+fallend  tst.w    d3
+         beq.s    fdone
+         cmpi.b   #2,5(a2)
+         bne      freadall
+         moveq    #-10,d0
+         bra.s    fresult
+fdone    moveq    #0,d0
+fresult  move.l   d7,d1
+         rts
+freadone moveq    #1,d6
+         bsr      fread
+         bne      filer
+         tst.w    6(a2)
+         beq.s    feof
+         move.b   8(a2),d1
+         rts
+fpending move.l   $20(a5),d2
+         cmp.l    $24(a5),d2
+         bhs.s    feof
+         moveq    #0,d0
+         rts
+feof     moveq    #-10,d0
+         rts
+fread    lea      request(pc),a2
+         move.b   #2,2(a2)
+         move.w   #10,6(a2)
+         move.l   $70(a5),8(a2)
+         move.l   $20(a5),12(a2)
+         move.w   d6,16(a2)
+         bsr      filex
+         bne      filer
+         moveq    #0,d2
+         move.w   6(a2),d2
+         cmp.w    d6,d2
+         bhi      filebad
+         cmpi.b   #2,5(a2)
+         beq.s    fadvance
+         tst.b    5(a2)
+         bne      filebad
+         cmp.w    d6,d2
+         bne      filebad
+fadvance add.l    d2,$20(a5)
+         moveq    #0,d0
+         rts
+
+filecl   move.l   a0,a5
+         lea      request(pc),a2
+         move.b   #4,2(a2)
+         move.w   #4,6(a2)
+         move.l   $70(a5),8(a2)
+         bsr      filex
+         bne.s    fclfree
+         cmpi.w   #8,d4
+         bne.s    fclbad
+         tst.b    5(a2)
+         beq.s    fclfree
+fclbad   bsr      filebad
+fclfree  move.l   d0,d5
+         move.l   $74(a5),a2
+         subq.b   #1,$22(a2)
+         lea      $18(a5),a0
+         lea      $140(a6),a1
+         move.w   $D4,a4
+         jsr      (a4)
+         move.l   a5,a0
+         move.w   $C2,a4
+         jsr      (a4)
+         lea      livefile(pc),a2
+         subq.w   #1,(a2)
+         move.l   d5,d0
+         rts
+
+; Preserve operation state across the direct serial calls.
+filex    movem.l  d1-d3/d5-d7/a0-a1/a3-a6,-(a7)
+         lea      control(pc),a1
+         tst.b    ct_dead(a1)
+         bne      fxdead
+         move.b   #1,ct_mode(a1)
+         addq.w   #1,ct_seq(a1)
+         lea      request(pc),a2
+         move.b   #1,1(a2)
+         move.b   ct_seq(a1),3(a2)
+         move.b   ct_seq+1(a1),4(a2)
+         move.w   6(a2),d4
+         addq.w   #8,d4
+         bsr      sendfrm
+         tst.l    d0
+         bne.s    fxfailed
+         bsr      recvfrm
+         tst.l    d0
+         bne.s    fxfailed
+         lea      request(pc),a1
+         cmpi.b   #1,1(a2)
+         bne.s    fxfailed
+         move.b   2(a1),d0
+         ori.b    #$80,d0
+         cmp.b    2(a2),d0
+         bne.s    fxfailed
+         move.b   3(a1),d0
+         cmp.b    3(a2),d0
+         bne.s    fxfailed
+         move.b   4(a1),d0
+         cmp.b    4(a2),d0
+         bne.s    fxfailed
+         cmpi.b   #5,5(a2)
+         bne.s    fxok
+         cmpi.w   #9,d4
+         bne.s    fxfailed
+         move.b   8(a2),d0
+         ext.w    d0
+         ext.l    d0
+         cmpi.l   #-1,d0
+         blt.s    fxreturn
+         bra.s    fxfailed
+fxok     moveq    #0,d0
+         bra.s    fxreturn
+fxfailed bsr      filebad
+         bra.s    fxreturn
+fxdead   moveq    #-13,d0
+fxreturn movem.l  (a7)+,d1-d3/d5-d7/a0-a1/a3-a6
+         tst.l    d0
+         rts
+filebad  lea      control(pc),a2
+         move.b   #1,ct_dead(a2)
+         moveq    #-13,d0
+         rts
 
 ; BASIC control entry. SMS.XTOP runs the continuation in supervisor mode
 ; until RTS, then restores the caller via SMSQ/E. Keep this BSR frame on USP.
@@ -340,6 +553,8 @@ resbody  move.l   a2,-(a7)
          move.b   #1,ct_mode(a4)
          addq.w   #1,ct_seq(a4)
          lea      request(pc),a2
+         clr.b    1(a2)
+         clr.w    6(a2)
          clr.b    2(a2)                    ; HELLO only: never RESET a live session
          move.b   ct_seq(a4),3(a2)
          move.b   ct_seq+1(a4),4(a2)
@@ -420,6 +635,9 @@ serwrite moveq    #0,d1                     ; fresh actual count / byte result
 ; Uses ordinary serial traps here; resident callbacks never nest TRAP #3.
 linkinit move.l   st_serid(a5),a0
          lea      request(pc),a2
+         clr.b    1(a2)
+         clr.w    6(a2)
+         move.b   #$53,3(a2)
          move.b   #1,2(a2)
          move.b   #1,4(a2)
          moveq    #8,d4
@@ -681,8 +899,10 @@ cleanerr dc.l     0                        ; separate rollback/removal failure
 sername  dc.w     7
          dc.b     'SER2IDR',0
 request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
+         ds.b     40
+livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 0.1.2  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 0.1.3  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 rxbuf    ds.b     530
