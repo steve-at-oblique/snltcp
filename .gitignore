@@ -11,3 +11,5 @@ dist/
 # Machine-local settings and exported drive contents.
 /snltcp_config.json
 /drive[1-8]/
+
+/Agents.md
