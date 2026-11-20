@@ -4,7 +4,7 @@ import secrets
 import struct
 
 from . import files
-from .sockets import Backend
+from .sockets import Backend, MAX_CHANNELS
 from .wire import Decoder, Frame, LIMIT, encode, write_all
 
 OK, PENDING, EOF, BAD_REQUEST, IO_ERROR, QDOS_ERROR, SESSION_REQUIRED = range(7)
@@ -169,8 +169,12 @@ class Dispatcher:
             host = data[2:].decode('ascii')
             if '\x00' in host:
                 raise ValueError('invalid hostname')
-            result = self.sockets.handle(dict(op='open', host=host,
-                                              port=int.from_bytes(data[:2], 'big')))
+            port = int.from_bytes(data[:2], 'big')
+            if not port:
+                raise ValueError('invalid port')
+            if len(self.sockets.channels) >= MAX_CHANNELS:
+                raise files.QDOSError(-3)
+            result = self.sockets.handle(dict(op='open', host=host, port=port))
             return OK, struct.pack('>I', result['channel'])
         if len(data) < 4:
             raise ValueError('missing socket handle')

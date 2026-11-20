@@ -5,6 +5,7 @@ not real QIMSI interrupts or the actual SMSQ/E trap implementation.
 """
 import argparse
 import socket
+from contextlib import ExitStack
 from collections import deque
 import hashlib
 from pathlib import Path
@@ -15,16 +16,17 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from host.dispatcher import Dispatcher
-from host.wire import Decoder, encode
+from host.wire import Decoder, Frame, encode
 from unicorn import Uc, UC_ARCH_M68K, UC_MODE_BIG_ENDIAN, UC_HOOK_CODE, UC_HOOK_INTR
 from unicorn import m68k_const as reg
 
 
 class Audit:
     def __init__(self, binary, directory):
-        self.lazy_start = any(b'SNLTCP Driver ' + version + b' ' in binary
+        self.multi_socket = b'SNLTCP Driver 1.1.0 ' in binary
+        self.lazy_start = self.multi_socket or any(b'SNLTCP Driver ' + version + b' ' in binary
                               for version in (b'0.1.12', b'1.0.0', b'1.0.1'))
-        self.bounded_wait = b'SNLTCP Driver 1.0.1 ' in binary
+        self.bounded_wait = self.multi_socket or b'SNLTCP Driver 1.0.1 ' in binary
         self.metadata_supported = self.lazy_start or b'SNLTCP Driver 0.1.11 ' in binary
         self.block_supported = self.metadata_supported or b'SNLTCP Driver 0.1.10 ' in binary
         self.cache_supported = self.block_supported or b'SNLTCP Driver 0.1.9 ' in binary
@@ -56,6 +58,8 @@ class Audit:
         self.frames, self.direct_calls, self.trap3_calls = [], 0, 0
         self.clock, self.offline, self.super_return = 0, False, None
         self.clock_frozen = False
+        self.serial_reads = 0
+        self.tcp_cdbs = set()
         self.u.hook_add(UC_HOOK_CODE, self.code)
         self.u.hook_add(UC_HOOK_INTR, self.trap)
 
@@ -96,6 +100,7 @@ class Audit:
                     self.queue.extend(encode(self.backend.dispatch(frame)))
             result, value = (0 if count == wanted else -1), count
         elif operation == 3:
+            self.serial_reads += 1
             wanted = self.read('d2') & 65535
             assert wanted == 128
             count = min(wanted, len(self.queue), 37)
@@ -165,13 +170,20 @@ class Audit:
             self.write('d0', 0)
             self.rts()
         elif pc == 0x6400:
-            assert self.read('d1') == 0x8c
-            self.u.mem_write(0x39100, bytes(0x8c))
-            self.write('a0', 0x39100)
+            size = 0x10c if self.multi_socket else 0x8c
+            assert self.read('d1') == size
+            cdb = next(address for address in range(0x39100, 0x39b00, 0x200)
+                       if address not in self.tcp_cdbs)
+            self.tcp_cdbs.add(cdb)
+            self.u.mem_write(cdb, bytes(size))
+            self.write('a0', cdb)
             self.write('d0', 0)
             self.rts()
-        elif pc in (0x6200, 0x6300):
-            self.rts()  # simulated filesystem unlink and common-heap release
+        elif pc == 0x6300:
+            self.tcp_cdbs.discard(self.read('a0'))  # SNL CDBs are supplied by the caller
+            self.rts()
+        elif pc == 0x6200:
+            self.rts()  # simulated filesystem unlink
         elif pc == 0x36000:
             self.serial(direct=True)
             self.rts()
@@ -584,8 +596,9 @@ class Audit:
             peer, _ = listener.accept()
             with peer:
                 peer.settimeout(2)
-                self.write('a0', buffer)
-                self.run(topen, -9, supervisor=True)
+                if not self.multi_socket:
+                    self.write('a0', buffer)
+                    self.run(topen, -9, supervisor=True)
                 self.write('a0', tcp)
                 self.run(40, -9)
                 self.write('d0', 0)
@@ -613,6 +626,103 @@ class Audit:
         assert self.read('d1') == ord('a')
         self.run(fclose, 0, supervisor=True)
         print('PASS: seek, truncate, daemon restart, stale epoch, TCP loopback, and SNL continuity')
+
+    def check_multiplexing(self):
+        file_link = self.load(self.sysvars + 0x48)
+        tcp_link = self.load(self.sysvars + 0x44)
+        fio, fopen, fclose = (self.load(file_link + n) - self.base for n in (4, 8, 12))
+        tio, topen, tclose = (self.load(tcp_link + n) - self.base for n in (4, 8, 12))
+        cdb, pdb, buffer = 0x38000, 0x39000, 0x3a000
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.u.mem_write(cdb + 0x1c, b'\x03')
+        self.u.mem_write(cdb + 0x32, b'\x00\x08download')
+        self.run(fopen, 0, supervisor=True)
+
+        def read_byte(channel, status=0):
+            self.write('a0', channel)
+            self.write('d0', 1)
+            self.run(tio, status, outputs=('d1',), supervisor=True)
+            return self.read('d1')
+
+        with ExitStack() as stack:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            listener.settimeout(2)
+            name = f'TCP_127.0.0.1:{listener.getsockname()[1]}'.encode()
+            self.u.mem_write(buffer, len(name).to_bytes(2, 'big') + name)
+
+            def open_socket(status=0):
+                self.write('a0', buffer)
+                self.write('d3', 0)
+                self.run(topen, status, outputs=('a0',), supervisor=True)
+                return self.read('a0')
+
+            channels = []
+            for data in (b'ab', b'XY', b'', b''):
+                channels.append(open_socket())
+                peer, _ = listener.accept()
+                stack.enter_context(peer)
+                peer.sendall(data)
+            assert len(set(channels)) == len(self.tcp_cdbs) == 4
+            open_socket(-3)
+            assert len(self.tcp_cdbs) == len(self.backend.sockets.channels) == 4
+
+            # A wrong-service reply with the right sequence and a TCP reply
+            # with the wrong sequence precede the actual reply in the stream.
+            seq = (self.frames[-1].sequence + 1) & 0xffff
+            for service, sequence in ((1, seq), (2, (seq - 1) & 0xffff)):
+                self.queue.extend(encode(Frame(service, 0x82, sequence, 0, b'!')))
+            assert read_byte(channels[0]) == ord('a')
+
+            self.write('a0', cdb)
+            self.write('d0', 5)  # IO.SBYTE, with the byte just read from TCP in D1
+            self.run(fio, 0, outputs=('d1',), supervisor=True)
+
+            # Simulate two replies arriving in one serial batch. The second
+            # must stay available to the next receive, without another refill.
+            seq = (self.frames[-1].sequence + 1) & 0xffff
+            self.queue.extend(encode(Frame(2, 0x82, seq, 0, b'XY')))
+            self.queue.extend(encode(Frame(2, 0x82, (seq + 1) & 0xffff, 0, b'z')))
+            assert read_byte(channels[1]) == ord('X')
+            reads = self.serial_reads
+            assert read_byte(channels[2]) == ord('z')
+            assert self.serial_reads == reads
+
+            peer.shutdown(socket.SHUT_WR)
+            read_byte(channels[3], -10)
+            assert read_byte(channels[0]) == ord('b')
+            assert read_byte(channels[1]) == ord('Y')
+            self.write('a0', channels[0])
+            self.run(tclose, 0, supervisor=True)
+            channels[0] = open_socket()
+            peer, _ = listener.accept()
+            stack.enter_context(peer)
+            self.write('a0', cdb)
+            self.run(fclose, 0, supervisor=True)
+            assert (self.directory / 'download').read_bytes() == b'a'
+            self.run(40, -9)  # remaining TCP channels hold the driver installed
+            for channel in channels[:3]:
+                self.write('a0', channel)
+                self.run(tclose, 0, supervisor=True)
+
+            self.backend.close()
+            self.backend = Dispatcher({'1': str(self.directory)}, require_reset=True)
+            new = open_socket()
+            peer, _ = listener.accept()
+            stack.enter_context(peer)
+            before = len(self.frames)
+            read_byte(channels[3], -13)
+            self.run(tclose, 0, supervisor=True)
+            assert len(self.frames) == before
+            peer.sendall(b'new')
+            assert read_byte(new) == ord('n')
+            self.run(tclose, 0, supervisor=True)
+            assert not self.tcp_cdbs and not self.backend.sockets.channels
+        self.run(40, 0)
+        print('PASS: four TCP CDBs, private caches, interleaved SNL write, reply matching and retained serial bytes')
 
     def check_late_start(self):
         self.u.mem_write(0xd4, bytes.fromhex('6200'))
@@ -734,6 +844,8 @@ class Audit:
             self.check_directory_metadata()
         if self.lazy_start:
             self.check_milestone()
+        if self.multi_socket:
+            self.check_multiplexing()
         self.backend.close()
 
 

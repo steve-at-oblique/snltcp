@@ -42,8 +42,8 @@ with CRC framing, separate file/socket services and resets, and 512-byte data
 chunks. Host integration tests cover file → TCP → file, reset isolation, binary
 data, metadata, EOF, corrupt frames, short serial writes, and cleanup.
 
-The combined QL driver implements SNL file operations and one TCP socket.
-Use the matching combined daemon. See [the integration sequence](docs/INTEGRATION.md).
+The combined QL driver implements SNL file operations and TCP networking.
+Use the combined daemon. See [the integration sequence](docs/INTEGRATION.md).
 
 The first QL-side [shared link probe](docs/LINK_PROBE.md) passed on QIMSI Gold
 USB / SMSQ/E 3.43 with the 40 MHz FPGA 68000. It uses table CRC to verify
@@ -160,7 +160,21 @@ On QIMSI, install with the daemon stopped, try
 file, check `TRUNCATE #3\2` on an exclusive channel, append a byte, and confirm
 the new length and contents. For the integration check, copy a file through SNL,
 load a page with QLBrowse, close its TCP session, and run `DIR SNL1_` again.
-The driver supports one TCP socket at a time. Milestone 1 passed on QIMSI.
+Milestone 1 passed on QIMSI.
+
+### Milestone 2
+
+Driver 1.1.0 keeps up to four `TCP_` channels open alongside SNL channels.
+Each socket has its own 128-byte read-ahead buffer, host handle and session
+epoch. SNL and TCP operations take turns on the serial link, with one
+request in flight. The driver retains trailing bytes from each serial read
+and matches replies by service, operation and sequence.
+
+The 68000 binary audit covers four sockets, interleaved TCP reads and SNL
+writes, and daemon restart recovery. On QIMSI, a large SNL file copy ran
+while QLTerm exchanged text with a host netcat listener and QLBrowser
+loaded HTTPS pages. An earlier test copied an 836 KB file from `SNL1_` to
+`SNL2_` while QLBrowser loaded pages.
 
 ## Run the host
 

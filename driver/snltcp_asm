@@ -1,15 +1,22 @@
-; SNLTCP Driver 1.0.1 -- Bound waits when the daemon stops.
+; SNLTCP Driver 1.1.0 -- Multiple TCP channels and serial reply matching.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
 ; Load into RESPR, CALL entry. Never overwrite a registered image.
 ; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
-; SNL files and one TCP socket share a negotiated daemon session.
+; SNL files and TCP sockets share a negotiated daemon session.
 
 c_size   equ      524
 r_batch  equ      128
 r_wait   equ      3                       ; serial deadline in RTC seconds
 r_polls  equ      32768                   ; no-progress polls if RTC stalls
+
+t_offset equ      $84
+t_count  equ      $86
+t_eof    equ      $88
+t_rdcach equ      $8C
+t_rdsiz  equ      128
+t_cdbsz  equ      t_rdcach+t_rdsiz
 
 st_error equ      4
 st_serid equ      8
@@ -97,6 +104,8 @@ init     lea      state(pc),a5
          tst.l    d0
          bne      initfail
          move.b   #5,st_stage(a5)
+         lea      rawread(pc),a1
+         clr.l    (a1)                     ; both receive offsets
          lea      cnextsl(pc),a1
          clr.w    (a1)
          lea      caches(pc),a1
@@ -361,17 +370,14 @@ entbusy  move.l   (a7)+,a2
          rts
 notimpl  moveq    #-19,d0
          rts
-; One ordinary I/O CDB, allocated only after name parsing succeeds.
+; Each TCP OPEN allocates its own CDB and read-ahead buffer.
 tcpnew   lea      state(pc),a2
          addq.l   #1,st_tcop(a2)
          cmpi.b   #1,d3
          bhi      tbadname
-         lea      tcpused(pc),a2
-         tst.b    (a2)
-         bne      tbusy
          bsr      tparse
          bne      filer
-         move.l   #$8C,d1
+         move.l   #t_cdbsz,d1
          move.w   $C0,a2
          jsr      (a2)
          tst.l    d0
@@ -381,16 +387,16 @@ tcpnew   lea      state(pc),a2
          bne.s    tfree
          cmpi.b   #4,5(a2)
          beq.s    tconnerr
+         cmpi.b   #3,5(a2)                 ; older daemon may reject a full pool
+         beq.s    tconnerr
          tst.b    5(a2)
          bne.s    topbad
          cmpi.w   #12,d4
          bne.s    topbad
          move.l   8(a2),$70(a5)
          bsr      stamp
-         clr.l    $84(a5)                   ; cached offset and remaining count
-         clr.b    $88(a5)                   ; EOF
-         lea      tcpused(pc),a2
-         st       (a2)
+         clr.l    t_offset(a5)                   ; cached offset and remaining count
+         clr.b    t_eof(a5)                   ; EOF
          lea      livefile(pc),a2
          addq.w   #1,(a2)
          move.l   a5,a0
@@ -405,8 +411,6 @@ tfree    move.l   d0,d5
          jsr      (a4)
          move.l   d5,d0
          rts
-tbusy    moveq    #-9,d0
-         rts
 
 tcpdrop  move.l   a0,a5
          bsr      chanok
@@ -415,9 +419,7 @@ tcpdrop  move.l   a0,a5
          bsr      thandle
          bne.s    tcleanup
          bsr      fempty
-tcleanup lea      tcpused(pc),a2
-         clr.b    (a2)
-         lea      livefile(pc),a2
+tcleanup lea      livefile(pc),a2
          subq.w   #1,(a2)
          bsr      tfree
          moveq    #0,d0                     ; the OS must release the local slot
@@ -442,15 +444,15 @@ tcpdata  move.l   a0,a5
          bra.s    trcheck
 trstr    cmp.w    d2,d1
          bhs      tdok
-trcheck  tst.w    $86(a5)
+trcheck  tst.w    t_count(a5)
          bne      trcached
-         tst.b    $88(a5)
+         tst.b    t_eof(a5)
          bne      feof
          lea      request(pc),a2
          move.b   #2,2(a2)
          move.l   $70(a5),8(a2)
          move.w   #6,6(a2)
-         move.w   #128,12(a2)
+         move.w   #t_rdsiz,12(a2)
          bsr      tcpx
          bne      filer
          cmpi.b   #4,5(a2)
@@ -463,37 +465,37 @@ trcheck  tst.w    $86(a5)
          beq      tpend
          cmpi.b   #2,5(a2)
          bne      filebad
-         st       $88(a5)
+         st       t_eof(a5)
          bra      feof
 trfill   subq.w   #8,d4
          beq      filebad
-         cmpi.w   #128,d4
+         cmpi.w   #t_rdsiz,d4
          bhi      filebad
-         clr.w    $84(a5)
-         move.w   d4,$86(a5)
+         clr.w    t_offset(a5)
+         move.w   d4,t_count(a5)
          lea      8(a2),a2
-         lea      tcprx(pc),a3
+         lea      t_rdcach(a5),a3
          subq.w   #1,d4
 trcopy   move.b   (a2)+,(a3)+
          dbra     d4,trcopy
 trcached tst.b    d7
          beq    tdok
-         lea      tcprx(pc),a2
-         adda.w   $84(a5),a2
+         lea      t_rdcach(a5),a2
+         adda.w   t_offset(a5),a2
          cmpi.b   #3,d7
          beq.s    trmany
          moveq    #0,d1
          move.b   (a2),d1
-         addq.w   #1,$84(a5)
-         subq.w   #1,$86(a5)
+         addq.w   #1,t_offset(a5)
+         subq.w   #1,t_count(a5)
          bra    tdok
 trmany   move.b   (a2)+,(a1)+
-         addq.w   #1,$84(a5)
-         subq.w   #1,$86(a5)
+         addq.w   #1,t_offset(a5)
+         subq.w   #1,t_count(a5)
          addq.w   #1,d1
          cmp.w    d2,d1
          bhs    tdok
-         tst.w    $86(a5)
+         tst.w    t_count(a5)
          bne.s    trmany
 tpend    moveq    #-1,d0
          rts
@@ -1246,19 +1248,6 @@ fxsend   lea      control(pc),a1
          tst.l    d0
          bne      fxfailed
          lea      request(pc),a1
-         move.b   1(a1),d0
-         cmp.b    1(a2),d0
-         bne      fxfailed
-         move.b   2(a1),d0
-         ori.b    #$80,d0
-         cmp.b    2(a2),d0
-         bne      fxfailed
-         move.b   3(a1),d0
-         cmp.b    3(a2),d0
-         bne      fxfailed
-         move.b   4(a1),d0
-         cmp.b    4(a2),d0
-         bne      fxfailed
          cmpi.b   #6,5(a2)
          bne.s    fxqdos
          cmpi.w   #8,d4
@@ -1577,7 +1566,8 @@ sendbad  moveq    #-13,d0
 sendexit movem.l  (a7)+,d2-d7/a0-a6
          rts
 
-; Read one v2 frame. CRC checked once the bounded body is complete.
+; Read one matching v2 reply. Keep unread bytes in the resident raw buffer.
+; Only refill once both offsets reach the end of the current batch.
 ; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
 ; Preserves D2-D3/D5-D7/A0-A1/A3-A6. Bounded whole-frame deadline.
 recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
@@ -1589,11 +1579,22 @@ recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
          moveq    #r_wait,d7
          lea      request(pc),a1
          cmpi.b   #2,1(a1)
-         bne.s    rxreset
+         bne.s    rxstart
          cmpi.b   #1,2(a1)
-         bne.s    rxreset
+         bne.s    rxstart
          moveq    #12,d7                   ; daemon TCP connect allows 10 seconds
-rxreset  lea      rxtries(pc),a1
+rxstart  lea      rawread(pc),a1
+         move.w   (a1),d0
+         move.w   2(a1),d2
+         lea      rawbuf(pc),a5
+         move.l   a5,a1
+         adda.w   d0,a5
+         adda.w   d2,a1
+         cmpa.l   a1,a5
+         bne      readraw
+rxreset  lea      rawread(pc),a1
+         clr.l    (a1)
+         lea      rxtries(pc),a1
          move.l   #r_polls,(a1)
          cmpi.b   #12,d7
          bne.s    rxblock
@@ -1621,11 +1622,13 @@ rxcount  cmpi.l   #r_batch,d1
          bhi      rxfailed
          tst.l    d1
          beq.s    rxblock
+         lea      rawend(pc),a1
+         move.w   d1,(a1)
          lea      rawbuf(pc),a5
          move.l   a5,a1
          adda.w   d1,a1
 readraw  cmpa.l   a1,a5
-         beq.s    rxreset
+         beq      rxreset
          move.b   (a5)+,d1
 gotbyte  cmpi.b   #$7E,d1
          beq      endflag
@@ -1674,10 +1677,10 @@ rxcrc    moveq    #0,d1
          tst.w    d7
          movem.l  (a7)+,d7
          bne.s    newframe
-         lea      state(pc),a2
-         tst.b    st_stage+1(a2)
-         bne.s    rxvalid
          lea      request(pc),a2
+         move.b   1(a2),d0
+         cmp.b    1(a4),d0
+         bne.s    newframe
          move.b   2(a2),d0
          ori.b    #$80,d0
          cmp.b    2(a4),d0
@@ -1688,7 +1691,12 @@ rxcrc    moveq    #0,d1
          move.b   4(a2),d0
          cmp.b    4(a4),d0
          bne.s    newframe
-rxvalid  move.l   a4,a2
+         lea      rawbuf(pc),a2
+         move.l   a5,d0
+         sub.l    a2,d0
+         lea      rawread(pc),a2
+         move.w   d0,(a2)
+         move.l   a4,a2
          subq.w   #2,d4
          moveq    #0,d0
          bra.s    rxexit
@@ -1745,15 +1753,15 @@ sername  dc.w     7
          dc.b     'SER2IDR',0
 request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
-tcpused  dc.b     0,0
-tcprx    ds.b     128
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 1.0.1  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 1.1.0  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset
 caches   ds.b     1572                     ; three slots: handle, offset, length, status, data
+rawread  dc.w     0                        ; next unread byte
+rawend   dc.w     0                        ; one past the last byte read
 rawbuf   ds.b     r_batch
 rxbuf    ds.b     530
          ds.b     4096

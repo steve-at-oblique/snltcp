@@ -34,8 +34,10 @@ malformed operation receives BAD_REQUEST. No unsolicited data is sent.
 ## Transaction and recovery rules
 
 The QL sends exactly one request and waits for its matching service, operation,
-and sequence reply before sending another. Sequence wraps modulo 65536; it is
-correlation only. The host does **not** deduplicate or replay cached replies.
+and sequence reply before sending another. The resident driver skips
+nonmatching frames while waiting and retains unread bytes from a serial
+read for the next transaction. Sequence wraps modulo 65536 and is used for
+correlation. The host does **not** deduplicate or replay cached replies.
 Do not automatically retry a request after timeout: OPEN, WRITE, DELETE and
 other mutations may already have happened. A timeout leaves the link uncertain.
 Stop issuing operations, discard stale serial input, re-establish the physical
@@ -124,7 +126,8 @@ split into 512-byte chunks. Use FFFFFFFF to query file dates and versions.
 
 ## Socket service (2)
 
-At most four sockets. Channel identifiers are u32, independent of file handles.
+At most four sockets. An OPEN at capacity returns QDOS_ERROR (-3).
+Channel identifiers are u32, independent of file handles.
 Raw TCP is binary transparent; no Telnet transformation is performed.
 
 | Op | Name | Request | OK reply |
