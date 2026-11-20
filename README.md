@@ -150,7 +150,12 @@ After a daemon restart, close old channels and open new ones. Once the driver
 detects a lost session, old handles fail with transmit error (-13). File reads
 already in the local cache may finish before a restart is detected on the wire.
 
-Use the matching 1.0.0 daemon. On QIMSI, install with the daemon stopped, try
+Driver 1.0.1 shortens the SNL reply timeout to about three seconds. If the
+daemon stops, a `DIR` that cannot get a reply returns transmit error (-13).
+Restart the daemon and retry `DIR` to establish a fresh session. The 1.0.0
+daemon also supports driver 1.0.1.
+
+On QIMSI, install with the daemon stopped, try
 `DIR SNL1_`, start the daemon, then retry without reinstalling. With a disposable
 file, check `TRUNCATE #3\2` on an exclusive channel, append a byte, and confirm
 the new length and contents. For the integration check, copy a file through SNL,

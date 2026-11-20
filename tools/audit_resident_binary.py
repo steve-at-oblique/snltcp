@@ -23,7 +23,8 @@ from unicorn import m68k_const as reg
 class Audit:
     def __init__(self, binary, directory):
         self.lazy_start = any(b'SNLTCP Driver ' + version + b' ' in binary
-                              for version in (b'0.1.12', b'1.0.0'))
+                              for version in (b'0.1.12', b'1.0.0', b'1.0.1'))
+        self.bounded_wait = b'SNLTCP Driver 1.0.1 ' in binary
         self.metadata_supported = self.lazy_start or b'SNLTCP Driver 0.1.11 ' in binary
         self.block_supported = self.metadata_supported or b'SNLTCP Driver 0.1.10 ' in binary
         self.cache_supported = self.block_supported or b'SNLTCP Driver 0.1.9 ' in binary
@@ -54,6 +55,7 @@ class Audit:
         self.decoder, self.queue = Decoder(), deque()
         self.frames, self.direct_calls, self.trap3_calls = [], 0, 0
         self.clock, self.offline, self.super_return = 0, False, None
+        self.clock_frozen = False
         self.u.hook_add(UC_HOOK_CODE, self.code)
         self.u.hook_add(UC_HOOK_INTR, self.trap)
 
@@ -117,7 +119,8 @@ class Audit:
                 self.write('a0', self.sysvars)
             elif operation == 19:
                 self.write('d1', self.clock // 100)
-                self.clock += 1
+                if not self.clock_frozen:
+                    self.clock += 1
             elif operation == 0x25:
                 # Model qd_xtop: consume the user BSR return, run continuation
                 # on SSP, then RTS to sms_rte and back to the user continuation.
@@ -639,6 +642,43 @@ class Audit:
         (self.directory / 'late').unlink()
         print('PASS: offline install, failed OPEN, late daemon startup, retry and close')
 
+    def check_offline_directory(self):
+        link = self.load(self.sysvars + 0x48)
+        op, close = (self.load(link + index) - self.base for index in (8, 12))
+        cdb, pdb = 0x38000, 0x39000
+
+        def open_directory(status):
+            self.write('a0', cdb)
+            self.write('a1', pdb)
+            self.u.mem_write(pdb + 0x22, b'\x01')
+            self.u.mem_write(cdb + 0x1c, b'\x04')
+            self.u.mem_write(cdb + 0x32, b'\x00\x00')
+            self.run(op, status, supervisor=True)
+
+        for frozen in (False, True):
+            open_directory(0)
+            self.run(close, 0, supervisor=True)
+            self.offline = True
+            self.clock_frozen = frozen
+            before, start, calls = len(self.frames), self.clock, self.direct_calls
+            open_directory(-13)
+            assert [(f.service, f.operation) for f in self.frames[before:]] == [(1, 1)]
+            assert self.u.mem_read(self.base + 23, 1) == b'\x00'
+            if frozen:
+                assert self.direct_calls - calls < 33000
+            else:
+                assert self.clock - start <= 310
+
+            self.backend.close()
+            self.backend = Dispatcher({'1': str(self.directory)}, require_reset=True)
+            self.offline = self.clock_frozen = False
+            before = len(self.frames)
+            open_directory(0)
+            assert [(f.service, f.operation) for f in self.frames[before:]] == [
+                (0, 1), (0, 0), (1, 1)]
+            self.run(close, 0, supervisor=True)
+        print('PASS: DIR returns transmit error with daemon stopped, even with frozen RTC, and recovers')
+
     def check(self):
         self.offline = self.lazy_start
         self.run(0, 0)
@@ -674,6 +714,8 @@ class Audit:
         print(f'Direct serial calls: {self.direct_calls}; managed install serial calls: {self.trap3_calls}')
         if self.files_supported:
             self.check_file()
+        if self.bounded_wait:
+            self.check_offline_directory()
         if self.directory_supported:
             self.check_directory()
         if self.write_supported:

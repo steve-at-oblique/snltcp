@@ -1,4 +1,4 @@
-; SNLTCP Driver 1.0.0 -- Milestone 1 release.
+; SNLTCP Driver 1.0.1 -- Bound waits when the daemon stops.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
@@ -8,6 +8,8 @@
 
 c_size   equ      524
 r_batch  equ      128
+r_wait   equ      3                       ; serial deadline in RTC seconds
+r_polls  equ      32768                   ; no-progress polls if RTC stalls
 
 st_error equ      4
 st_serid equ      8
@@ -1541,9 +1543,9 @@ sendbyte moveq    #0,d1
          move.l   a2,a1
          bsr      clock
          move.l   d0,d6
-         move.l   #262143,d5
+         move.l   #r_polls,d5
 sendpart movem.l  d2-d7/a0-a6,-(a7)
-         moveq    #100,d3
+         moveq    #0,d3
          moveq    #7,d0                    ; IO.SSTRG
          bsr      serial
          movem.l  (a7)+,d2-d7/a0-a6
@@ -1561,12 +1563,12 @@ sendcnt  cmp.w    d2,d1
          beq.s    sendwait
          bsr      clock
          move.l   d0,d6
-         move.l   #262143,d5
+         move.l   #r_polls,d5
 sendwait subq.l   #1,d5
          beq.s    sendbad
          bsr      clock
          sub.l    d6,d0
-         cmpi.l   #10,d0
+         cmpi.l   #r_wait,d0
          bhs.s    sendbad
          bra      sendpart
 sendok   moveq    #0,d0
@@ -1577,26 +1579,31 @@ sendexit movem.l  (a7)+,d2-d7/a0-a6
 
 ; Read one v2 frame. CRC checked once the bounded body is complete.
 ; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
-; Preserves D2-D3/D5-D7/A0-A1/A3-A6. 10-second whole-frame deadline.
+; Preserves D2-D3/D5-D7/A0-A1/A3-A6. Bounded whole-frame deadline.
 recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
          lea      rxbuf(pc),a4
          lea      crctab(pc),a3
          moveq    #-1,d4
          bsr      clock
          move.l   d0,d6
-         lea      rxtries(pc),a1
-         move.l   #262143,(a1)
+         moveq    #r_wait,d7
+         lea      request(pc),a1
+         cmpi.b   #2,1(a1)
+         bne.s    rxreset
+         cmpi.b   #1,2(a1)
+         bne.s    rxreset
+         moveq    #12,d7                   ; daemon TCP connect allows 10 seconds
+rxreset  lea      rxtries(pc),a1
+         move.l   #r_polls,(a1)
+         cmpi.b   #12,d7
+         bne.s    rxblock
+         move.l   #262143,(a1)             ; retain longer TCP connect poll budget
 rxblock  lea      rxtries(pc),a1
          subq.l   #1,(a1)
          beq      rxfailed
          bsr      clock
          sub.l    d6,d0
-         lea      state(pc),a1
-         tst.b    st_stage+1(a1)
-         bne.s    rxactive
-         cmpi.l   #3,d0
-         bhs      rxfailed
-rxactive cmpi.l   #10,d0
+         cmp.l    d7,d0
          bhs      rxfailed
          lea      rawbuf(pc),a1
          moveq    #0,d1
@@ -1618,7 +1625,7 @@ rxcount  cmpi.l   #r_batch,d1
          move.l   a5,a1
          adda.w   d1,a1
 readraw  cmpa.l   a1,a5
-         beq.s    rxblock
+         beq.s    rxreset
          move.b   (a5)+,d1
 gotbyte  cmpi.b   #$7E,d1
          beq      endflag
@@ -1658,12 +1665,14 @@ endflag  cmpi.w   #10,d4
          move.l   a4,a2
          move.w   d4,d3
          subq.w   #1,d3
+         move.l   d7,-(a7)
          move.w   #$FFFF,d7
 rxcrc    moveq    #0,d1
          move.b   (a2)+,d1
          bsr      tablecrc
          dbra     d3,rxcrc
          tst.w    d7
+         movem.l  (a7)+,d7
          bne.s    newframe
          lea      state(pc),a2
          tst.b    st_stage+1(a2)
@@ -1740,7 +1749,7 @@ tcpused  dc.b     0,0
 tcprx    ds.b     128
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 1.0.0  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 1.0.1  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset
