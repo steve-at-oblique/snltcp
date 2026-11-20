@@ -46,8 +46,8 @@ HELLO reports the daemon/session epoch and maximum payload. A new daemon or
 link RESET changes the epoch. QL handles from a different epoch are invalid,
 even if their numerical values happen to match new handles. HELLO alone does
 not recover an uncertain exchange. The epoch is not carried on every operation;
-the QL driver must enforce session invalidation. It must explicitly start each
-installation with link RESET before opening files or sockets.
+the QL driver must enforce session invalidation. It sends link RESET before
+the first file or socket operation and when renegotiating a lost session.
 
 No numeric timeout has been hardware-qualified. Serial reads on the host block;
 disconnect/EOF or output failure triggers backend cleanup. DNS resolution and
@@ -65,6 +65,7 @@ waiting. There is no scheduling for simultaneous applications in this milestone.
 | 3 | BAD_REQUEST | Empty |
 | 4 | IO_ERROR (socket/host error) | Empty |
 | 5 | QDOS_ERROR | One signed 8-bit QDOS error |
+| 6 | SESSION_REQUIRED | Empty |
 
 File reads returning fewer bytes than requested return EOF **with those bytes**.
 An exact-length read at the end returns OK; a later read returns empty EOF.
@@ -79,6 +80,13 @@ Unknown socket handles return BAD_REQUEST.
 | 1 | RESET | Empty | New epoch and maximum payload, as HELLO |
 
 RESET closes all file and socket handles. HELLO changes no state.
+
+The serial daemon starts with no session. It answers application requests
+received before RESET with status 6 and an empty body (SESSION_REQUIRED).
+It performs no file or socket operation for that response. The driver can
+then negotiate a new epoch and retry a fresh OPEN once. Handle operations
+from the earlier epoch fail with QDOS -13. A timed-out application request
+is never replayed because the daemon may already have executed it.
 
 ## File service (1)
 
@@ -105,13 +113,14 @@ are open. File offsets and lengths are limited to 7FFFFFFF.
 | 12 | FILE_DATE | handle, u32 value, u8 date selector (0 update, 2 backup) | u32 date |
 | 13 | FILE_VERSION | handle, u32 value | u32 version |
 | 14 | EXTENDED_INFO | handle, u32 key (0) | 64-byte QDOS extended medium info |
+| 15 | TRUNCATE | handle, u32 offset | Empty |
 
 Modes: 0 existing exclusive update, 1 existing shared read, 2 create new,
 3 overwrite/create, 4 directory snapshot. Empty name is allowed for directory
 root opens. SET_HEADER follows SNL semantics: attributes at header bytes 4–13
 are applied; length is computed from actual data. Short writes acknowledge only
 the actual count; the driver advances by that count. Large transfers must be
-split into 512-byte chunks. Use FFFFFFFF to query file dates and versions. Truncate is deferred.
+split into 512-byte chunks. Use FFFFFFFF to query file dates and versions.
 
 ## Socket service (2)
 

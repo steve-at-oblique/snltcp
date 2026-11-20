@@ -80,7 +80,8 @@ def main(argv=None):
                 parser.error('serial mode requires: python3 -m pip install -r host/requirements.txt')
             with serial.Serial(**serial_settings(config)) as port:
                 banner()
-                serve(port, Dispatcher(drives, channel_stats=log if config['channel_stats'] else None),
+                serve(port, Dispatcher(drives, channel_stats=log if config['channel_stats'] else None,
+                                       require_reset=True),
                       trace=log if config['trace'] else None)
     except KeyboardInterrupt:
         return 0

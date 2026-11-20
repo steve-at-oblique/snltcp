@@ -26,7 +26,7 @@ class InstallerTests(unittest.TestCase):
         cpu = InstallerCPU()
         self.assertEqual(cpu.run('init'), 0)
         self.assertEqual(cpu.calls, [(1, 0), (2, 1), (1, 0),
-                                    ('handshake',), (1, 0x22), (1, 0x20)])
+                                    (1, 0x22), (1, 0x20)])
         self.assertEqual(self.state(cpu, 16, 1), 15)
         self.assertEqual(self.state(cpu, 17, 1), 0)
         self.assertEqual(self.state(cpu, 18, 1), 8)
@@ -58,18 +58,13 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(cpu.calls[-len(cleanup):], cleanup)
                 self.assert_clean(cpu)
 
-    def test_bad_cdb_and_handshake_failure_close_port(self):
+    def test_bad_cdb_closes_port(self):
         for invalid in (0, 0x3001):
             cpu = InstallerCPU()
             cpu.store(0x2004, invalid, 4)
             self.assertEqual(cpu.run('init'), -13)
             self.assertNotIn(('handshake',), cpu.calls)
             self.assert_clean(cpu)
-        cpu = InstallerCPU()
-        cpu.handshake_error = -13
-        self.assertEqual(cpu.run('init'), -13)
-        self.assertNotIn((1, 0x22), cpu.calls)
-        self.assert_clean(cpu)
 
     def test_unsupported_platform_or_existing_snl_do_not_open_port(self):
         for signature, machine in [(b'QDOS', 21), (b'SMSQ', 20)]:
@@ -147,7 +142,7 @@ class InstallerTests(unittest.TestCase):
                     cpu.mem[0x8002:0x8002 + len(name)] = name
                     before = dict(cpu.reg)
                     cpu.store(cpu.symbols['state'] + 17, 128 if busy else 0, 1)
-                    self.assertEqual(cpu.run(entry), -1 if busy else -19)
+                    self.assertEqual(cpu.run(entry), -1 if busy else (-12 if entry == 'tcpopen' else -19))
                     for register, value in before.items():
                         if register != 'd0':
                             self.assertEqual(cpu.reg[register], value, register)
@@ -171,22 +166,23 @@ class InstallerTests(unittest.TestCase):
         banner = cpu.symbols['banner']
         size = cpu.load(banner, 2)
         self.assertEqual(bytes(cpu.mem[banner + 2:banner + 2 + size]),
-                         b'SNLTCP Driver 0.1.11  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
+                         b'SNLTCP Driver 1.0.0  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
         before = dict(cpu.reg)
         self.assertEqual(cpu.run('boot'), 0)
         for register, value in before.items():
             if register != 'd0':
                 self.assertEqual(cpu.reg[register], value, register)
 
-    def test_tcp_diagnostic_stub_stays_within_supervisor_stack_allowance(self):
+    def test_tcp_open_validates_mode_and_restores_caller_stack(self):
         cpu = InstallerCPU()
         cpu.reg['a0'] = 0x8000
         name = b'TCP_localhost:80'
         cpu.store(0x8000, len(name), 2)
         cpu.mem[0x8002:0x8002 + len(name)] = name
+        cpu.reg['d3'] = 2
         initial_sp = cpu.reg['a7']
-        self.assertEqual(cpu.run('tcpopen'), -19)
-        self.assertGreaterEqual(min(cpu.stack_trace), initial_sp - 8)
+        self.assertEqual(cpu.run('tcpopen'), -12)
+        self.assertIn(cpu.symbols['stacktop'] - 4, cpu.stack_trace)
         self.assertEqual(cpu.reg['a7'], initial_sp)
         self.assertEqual(self.state(cpu, 32), 1)
         self.assertEqual(self.state(cpu, 17, 1), 0)

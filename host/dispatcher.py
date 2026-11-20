@@ -7,14 +7,15 @@ from . import files
 from .sockets import Backend
 from .wire import Decoder, Frame, LIMIT, encode, write_all
 
-OK, PENDING, EOF, BAD_REQUEST, IO_ERROR, QDOS_ERROR = range(6)
+OK, PENDING, EOF, BAD_REQUEST, IO_ERROR, QDOS_ERROR, SESSION_REQUIRED = range(7)
 
 
 class Dispatcher:
-    def __init__(self, drives, channel_stats=None):
+    def __init__(self, drives, channel_stats=None, *, require_reset=False):
         self.files = files.SessionPool(drives, statistics=False)
         self.sockets = Backend()
         self.epoch = secrets.token_bytes(8)
+        self.session_ready = not require_reset
         self.channel_stats = channel_stats
         self.statistics = {name: dict(opens=0, closes=0, peak=0, rejected=0)
                            for name in ('files', 'sockets')}
@@ -70,7 +71,10 @@ class Dispatcher:
                 if op == 1:
                     self.close_backends()
                     self.epoch = secrets.token_bytes(8)
+                    self.session_ready = True
                 status, body = OK, self.epoch + struct.pack('>H', LIMIT)
+            elif service in (1, 2) and not self.session_ready:
+                status, body = SESSION_REQUIRED, b''
             elif service == 1:
                 status, body = self.file_request(op, data)
             elif service == 2:
@@ -110,7 +114,7 @@ class Dispatcher:
         if len(data) < 4:
             raise ValueError('missing file handle')
         handle = int.from_bytes(data[:4], 'big')
-        expected = {2: 10, 4: 4, 5: 4, 6: 18, 7: 4, 9: 4, 11: 8, 12: 9, 13: 8, 14: 8}
+        expected = {2: 10, 4: 4, 5: 4, 6: 18, 7: 4, 9: 4, 11: 8, 12: 9, 13: 8, 14: 8, 15: 8}
         if op == 3:
             if not 8 <= len(data) <= 520:
                 raise ValueError('invalid write size')
@@ -153,6 +157,8 @@ class Dispatcher:
             return OK, struct.pack('>I', session.file_version(int.from_bytes(data[4:], 'big')))
         elif op == 14:
             return OK, session.extended_info(int.from_bytes(data[4:], 'big'))
+        elif op == 15:
+            session.truncate(int.from_bytes(data[4:], 'big'))
         return OK, b''
 
     def socket_request(self, op, data):

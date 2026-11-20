@@ -13,9 +13,9 @@
 140 PRINT "SNL OPEN attempts: ";PEEK_L(p+32)
 150 PRINT "TCP OPEN attempts: ";PEEK_L(p+36)
 152 PRINT "HELLO result: ";PEEK_L(p+48);"; successes: ";PEEK_L(p+56)
-154 PRINT "Link blocked: ";PEEK(p+55);" (normally 0)"
+154 PRINT "Daemon session ready: ";PEEK(p+23)
 160 IF PEEK_L(p+8)<>0 OR PEEK(p+20)<>15 THEN PRINT "FAIL: installation incomplete":STOP
 170 PRINT "Installed: two registrations and one shared serial channel."
-180 PRINT "SNL supports copy, overwrite, rename and delete. TCP is a stub."
+180 PRINT "SNL files and one TCP socket share SER2."
 190 PRINT "To remove: u=p+40: CALL u"
 200 PRINT "To test resident HELLO: h=p+44: CALL h"

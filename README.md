@@ -42,10 +42,8 @@ with CRC framing, separate file/socket services and resets, and 512-byte data
 chunks. Host integration tests cover file → TCP → file, reset isolation, binary
 data, metadata, EOF, corrupt frames, short serial writes, and cleanup.
 
-There is no application-capable combined QL driver yet. Neither original
-standalone driver can connect to this new daemon. Resident installer binaries
-are available, with file/socket operations still to come; see
-[the integration sequence](docs/INTEGRATION.md).
+The combined QL driver implements SNL file operations and one TCP socket.
+Use the matching combined daemon. See [the integration sequence](docs/INTEGRATION.md).
 
 The first QL-side [shared link probe](docs/LINK_PROBE.md) passed on QIMSI Gold
 USB / SMSQ/E 3.43 with the 40 MHz FPGA 68000. It uses table CRC to verify
@@ -146,6 +144,19 @@ information. Run `tools/snl_directory_input_bas` and
 adapted from the standalone SNL test programs. Both passed on QIMSI. Use the matching 0.1.11
 daemon for the new metadata and directory requests.
 
+Version 1.0.0 implements Milestone 1. Install the driver before or after
+starting the daemon. An SNL or TCP command negotiates a session when needed.
+After a daemon restart, close old channels and open new ones. Once the driver
+detects a lost session, old handles fail with transmit error (-13). File reads
+already in the local cache may finish before a restart is detected on the wire.
+
+Use the matching 1.0.0 daemon. On QIMSI, install with the daemon stopped, try
+`DIR SNL1_`, start the daemon, then retry without reinstalling. With a disposable
+file, check `TRUNCATE #3\2` on an exclusive channel, append a byte, and confirm
+the new length and contents. For the integration check, copy a file through SNL,
+load a page with QLBrowse, close its TCP session, and run `DIR SNL1_` again.
+The driver supports one TCP socket at a time. Milestone 1 passed on QIMSI.
+
 ## Run the host
 
 The new `host/` package runs independently of the ignored `components/` references.
@@ -190,7 +201,7 @@ python3 snltcp_serial
 It reads `snltcp_config.json` in the current directory and prints:
 
 ```text
-SNLTCP daemon 0.1.11  BSD 2-clause
+SNLTCP daemon 1.0.0  BSD 2-clause
 Copyright 2026 Steve Jennen
 ```
 
@@ -238,6 +249,20 @@ python3 -m unittest discover -s tests -v
 ```
 
 The integration tests need permission to bind a local loopback TCP socket.
+
+## HTTPS browsing with QLBrowse
+
+Leave `snltcp_serial` running. From the SNLTCP checkout on the same Linux
+host, start the bundled QLBrowse HTTPS helper in a second terminal:
+
+```sh
+python3 tools/https_helper.py
+```
+
+The helper uses the Python standard library and listens on `127.0.0.1:8787`.
+QLBrowse connects to that address through `TCP_` for HTTPS pages. Leave both
+processes running, then enter an HTTPS URL on the QL. The helper source comes
+from the QLBrowse project and is covered by the repository's BSD 2-Clause license.
 
 ## Assembled releases
 

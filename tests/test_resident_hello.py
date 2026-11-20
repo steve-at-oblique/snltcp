@@ -20,6 +20,7 @@ class ResidentHelloTests(unittest.TestCase):
         backend.epoch = b'~}ABCDEF'
         cpu = InstallerCPU()
         self.assertEqual(cpu.run('init'), 0)
+        cpu.mem[cpu.symbols['state'] + 19] = 1  # active session for HELLO tests
         epoch = b'wrong123' if epoch_mismatch else backend.epoch
         address = cpu.symbols['state'] + cpu.symbols['st_epoch']
         cpu.mem[address:address + 8] = epoch
@@ -80,7 +81,7 @@ class ResidentHelloTests(unittest.TestCase):
         self.assertEqual(cpu.run('resbody'), 0)
         self.assertEqual(self.control(cpu, 'ct_count'), 1)
         self.assertEqual(self.control(cpu, 'ct_mode', 1), 0)
-        self.assertEqual(self.control(cpu, 'ct_dead', 1), 0)
+        self.assertEqual(cpu.mem[cpu.symbols['state'] + 19], 1)
         self.assertEqual(cpu.mem[cpu.symbols['state'] + 17], 0)
         for register, value in before.items():
             if register not in ('d0', 'a1'):
@@ -91,23 +92,22 @@ class ResidentHelloTests(unittest.TestCase):
         self.assertEqual(self.control(cpu, 'ct_count'), 2)
         self.assertNotEqual(requests[0].sequence, requests[1].sequence)
 
-    def test_timeout_poison_blocks_retry_until_reinstallation(self):
+    def test_timeout_leaves_handshake_retryable(self):
         cpu, requests = self.cpu(response=False)
         self.assertEqual(cpu.run('resbody'), -13)
-        self.assertEqual(self.control(cpu, 'ct_dead', 1), 1)
+        self.assertEqual(cpu.mem[cpu.symbols['state'] + 19], 0)
         self.assertEqual(self.control(cpu, 'ct_mode', 1), 0)
         self.assertEqual(self.control(cpu, 'ct_count'), 0)
+        cpu.handshake_error = -13
         self.assertEqual(cpu.run('resbody'), -13)
-        self.assertEqual(len(requests), 1, 'uncertain exchange must not be replayed')
+        self.assertEqual(cpu.calls, [('handshake',)])
+        self.assertEqual(len(requests), 1, 'unfinished handshake must not send application traffic')
         self.assertEqual(cpu.reg['a7'], 0xf0000)
-        self.assertEqual(cpu.run('remove'), 0)
-        self.assertEqual(cpu.run('init'), 0)
-        self.assertEqual(self.control(cpu, 'ct_dead', 1), 0)
 
     def test_epoch_change_is_rejected(self):
         cpu, requests = self.cpu(epoch_mismatch=True)
         self.assertEqual(cpu.run('resbody'), -13)
-        self.assertEqual(self.control(cpu, 'ct_dead', 1), 1)
+        self.assertEqual(cpu.mem[cpu.symbols['state'] + 19], 0)
         self.assertEqual(self.control(cpu, 'ct_count'), 0)
 
     def test_busy_or_removed_driver_sends_nothing(self):

@@ -4,6 +4,7 @@ Requires tools/requirements-audit.txt. This checks real 68000 instructions,
 not real QIMSI interrupts or the actual SMSQ/E trap implementation.
 """
 import argparse
+import socket
 from collections import deque
 import hashlib
 from pathlib import Path
@@ -21,7 +22,9 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory):
-        self.metadata_supported = b'SNLTCP Driver 0.1.11 ' in binary
+        self.lazy_start = any(b'SNLTCP Driver ' + version + b' ' in binary
+                              for version in (b'0.1.12', b'1.0.0'))
+        self.metadata_supported = self.lazy_start or b'SNLTCP Driver 0.1.11 ' in binary
         self.block_supported = self.metadata_supported or b'SNLTCP Driver 0.1.10 ' in binary
         self.cache_supported = self.block_supported or b'SNLTCP Driver 0.1.9 ' in binary
         self.line_supported = self.cache_supported or b'SNLTCP Driver 0.1.8 ' in binary
@@ -47,7 +50,7 @@ class Audit:
         self.store(self.driver + 4, 0x36000)
         self.u.mem_write(0xd0, b'\x60\x00')
         self.directory = Path(directory)
-        self.backend = Dispatcher({'1': directory})
+        self.backend = Dispatcher({'1': directory}, require_reset=self.lazy_start)
         self.decoder, self.queue = Decoder(), deque()
         self.frames, self.direct_calls, self.trap3_calls = [], 0, 0
         self.clock, self.offline, self.super_return = 0, False, None
@@ -158,6 +161,12 @@ class Audit:
         if pc == 0x6000:
             self.write('d0', 0)
             self.rts()
+        elif pc == 0x6400:
+            assert self.read('d1') == 0x8c
+            self.u.mem_write(0x39100, bytes(0x8c))
+            self.write('a0', 0x39100)
+            self.write('d0', 0)
+            self.rts()
         elif pc in (0x6200, 0x6300):
             self.rts()  # simulated filesystem unlink and common-heap release
         elif pc == 0x36000:
@@ -186,6 +195,7 @@ class Audit:
         assert bytes(self.u.mem_read(self.base + 21, 1)) == b'\x00'
 
     def check_file(self):
+        frames_before = len(self.frames)
         payload = bytes(range(256)) * 2 + b'end'
         (self.directory / 'sample_bin').write_bytes(payload)
         # ROM vectors are signed words. Use an even address in low memory.
@@ -214,7 +224,7 @@ class Audit:
         assert bytes(self.u.mem_read(0x3a000, len(payload))) == payload
         self.run(close, 0, supervisor=True)
         assert not self.backend.files.sessions
-        assert [f.operation for f in self.frames if f.service == 1] == [1, 1, 2, 2, 4]
+        assert [f.operation for f in self.frames[frames_before:] if f.service == 1] == [1, 1, 2, 2, 4]
         print('PASS: missing file, OPEN, multi-frame READ/EOF, removal guard, CLOSE')
 
     def check_directory(self):
@@ -512,28 +522,155 @@ class Audit:
         assert not self.backend.files.sessions
         print('PASS: MAKE_DIR, extended info, existing-file OPEN and line input, date and version persistence')
 
+    def check_milestone(self):
+        file_link = self.load(self.sysvars + 0x48)
+        tcp_link = self.load(self.sysvars + 0x44)
+        fio, fopen, fclose = (self.load(file_link + offset) - self.base for offset in (4, 8, 12))
+        tio, topen, tclose = (self.load(tcp_link + offset) - self.base for offset in (4, 8, 12))
+        self.u.mem_write(0xc0, bytes.fromhex('6400'))
+        old, fresh, pdb, buffer = 0x38000, 0x38200, 0x39000, 0x3a000
+        path = self.directory / 'seek'
+        path.write_bytes(b'abcdef')
+
+        def open_file(cdb):
+            self.write('a0', cdb)
+            self.write('a1', pdb)
+            self.u.mem_write(pdb + 0x22, b'\x01')
+            self.u.mem_write(cdb + 0x1c, b'\x00')
+            self.u.mem_write(cdb + 0x32, b'\x00\x04seek')
+            self.run(fopen, 0, supervisor=True)
+
+        open_file(old)
+        for op, offset, status, expected in [(0x42, 99, -10, 6), (0x43, -2, 0, 4),
+                                             (0x43, -9, -10, 0), (0x42, 3, 0, 3)]:
+            self.write('d0', op)
+            self.write('d1', offset)
+            self.run(fio, status, outputs=('d1',), supervisor=True)
+            assert self.read('d1') == expected
+        self.write('d0', 0x4b)
+        self.run(fio, 0, outputs=('d1',), supervisor=True)
+        assert path.read_bytes() == b'abc'
+        self.run(fclose, 0, supervisor=True)
+
+        open_file(old)
+        self.backend.close()
+        self.backend = Dispatcher({'1': str(self.directory)}, require_reset=True)
+        before = len(self.frames)
+        open_file(fresh)
+        assert [(f.service, f.operation) for f in self.frames[before:]] == [
+            (1, 1), (0, 1), (0, 0), (1, 1)]
+        self.write('a0', old)
+        self.write('d0', 1)
+        before = len(self.frames)
+        self.run(fio, -13, supervisor=True)
+        assert len(self.frames) == before
+        self.run(fclose, -13, supervisor=True)
+
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            listener.settimeout(2)
+            name = f'TCP_127.0.0.1:{listener.getsockname()[1]}'.encode()
+            self.u.mem_write(buffer, len(name).to_bytes(2, 'big') + name)
+            self.write('a0', buffer)
+            self.write('d3', 0)
+            before = len(self.frames)
+            self.run(topen, 0, outputs=('a0',), supervisor=True)
+            tcp = self.read('a0')
+            assert tcp == 0x39100
+            peer, _ = listener.accept()
+            with peer:
+                peer.settimeout(2)
+                self.write('a0', buffer)
+                self.run(topen, -9, supervisor=True)
+                self.write('a0', tcp)
+                self.run(40, -9)
+                self.write('d0', 0)
+                self.run(tio, -1, supervisor=True)
+                self.write('d0', 7)
+                self.write('d1', 0)
+                self.write('d2', 3)
+                self.write('a1', buffer)
+                self.u.mem_write(buffer, b'hey')
+                self.run(tio, 0, outputs=('a1', 'd1'), supervisor=True)
+                assert peer.recv(3) == b'hey'
+                peer.sendall(b'yes')
+                self.write('d0', 3)
+                self.write('d1', 0)
+                self.write('d2', 3)
+                self.write('a1', buffer)
+                self.run(tio, 0, outputs=('a1', 'd1'), supervisor=True)
+                assert self.read('d1') == 3
+                assert bytes(self.u.mem_read(buffer, 3)) == b'yes'
+            self.run(tclose, 0, supervisor=True)
+            assert all(f.service == 2 for f in self.frames[before:])
+        self.write('a0', fresh)
+        self.write('d0', 1)
+        self.run(fio, 0, outputs=('d1',), supervisor=True)
+        assert self.read('d1') == ord('a')
+        self.run(fclose, 0, supervisor=True)
+        print('PASS: seek, truncate, daemon restart, stale epoch, TCP loopback, and SNL continuity')
+
+    def check_late_start(self):
+        self.u.mem_write(0xd4, bytes.fromhex('6200'))
+        self.u.mem_write(0xc2, bytes.fromhex('6300'))
+        assert not self.frames and not self.trap3_calls
+        link = self.load(self.sysvars + 0x48)
+        op, close = (self.load(link + offset) - self.base for offset in (8, 12))
+        cdb, pdb = 0x38000, 0x39000
+        (self.directory / 'late').write_bytes(b'late start')
+        self.write('a0', cdb)
+        self.write('a1', pdb)
+        self.write('a6', self.sysvars)
+        self.u.mem_write(pdb + 0x14, b'\x01')
+        self.u.mem_write(pdb + 0x22, b'\x01')
+        self.u.mem_write(cdb + 0x1c, b'\x01')
+        self.u.mem_write(cdb + 0x32, b'\x00\x04late')
+        self.run(op, -13, supervisor=True)
+        assert [(f.service, f.operation) for f in self.frames] == [(0, 1)]
+        assert bytes(self.u.mem_read(self.base + 55, 1)) == b'\x00'
+        # A delayed reply from the first RESET cannot satisfy the new request.
+        self.queue.extend(encode(self.backend.dispatch(self.frames[0])))
+        self.offline = False
+        self.run(op, 0, supervisor=True)
+        assert self.frames[0].sequence != self.frames[1].sequence
+        assert [(f.service, f.operation) for f in self.frames[1:]] == [(0, 1), (0, 0), (1, 1)]
+        self.run(close, 0, supervisor=True)
+        (self.directory / 'late').unlink()
+        print('PASS: offline install, failed OPEN, late daemon startup, retry and close')
+
     def check(self):
+        self.offline = self.lazy_start
         self.run(0, 0)
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
+        if self.lazy_start:
+            self.check_late_start()
+        frames_before = len(self.frames)
         traps_before = self.trap3_calls
         for count in (1, 2):
             self.run(44, 0)
             assert self.load(self.base + 56) == count
         assert self.trap3_calls == traps_before, 'resident HELLO used TRAP #3'
-        assert [(f.service, f.operation) for f in self.frames] == [(0, 1), (0, 0), (0, 0), (0, 0)]
+        assert [(f.service, f.operation) for f in self.frames[frames_before:]] == [(0, 0), (0, 0)]
         self.offline = True
         self.run(44, -13)
-        assert bytes(self.u.mem_read(self.base + 55, 1)) == b'\x01'
-        calls = self.direct_calls
-        self.run(44, -13)
-        assert self.direct_calls == calls, 'poisoned link replayed a request'
+        if self.lazy_start:
+            assert bytes(self.u.mem_read(self.base + 23, 1)) == b'\x00'
+            self.offline = False
+            self.run(44, 0)
+            assert self.load(self.base + 56) == 3
+        else:
+            assert bytes(self.u.mem_read(self.base + 55, 1)) == b'\x01'
+            calls = self.direct_calls
+            self.run(44, -13)
+            assert self.direct_calls == calls, 'poisoned link replayed a request'
         self.run(40, 0)
         assert self.load(self.base + 12) == self.load(self.base + 16) == 0
         self.offline = False
         self.run(0, 0)
         self.run(44, 0)
-        assert self.load(self.base + 56) == 3
-        print('PASS: install, resident HELLO twice, timeout, blocked retry, remove, reinstall, HELLO')
+        assert self.load(self.base + 56) == (4 if self.lazy_start else 3)
+        print('PASS: install, resident HELLO twice, timeout, recovery policy, remove, reinstall, HELLO')
         print(f'Direct serial calls: {self.direct_calls}; managed install serial calls: {self.trap3_calls}')
         if self.files_supported:
             self.check_file()
@@ -553,6 +690,8 @@ class Audit:
             self.check_cache_slots()
         if self.metadata_supported:
             self.check_directory_metadata()
+        if self.lazy_start:
+            self.check_milestone()
         self.backend.close()
 
 

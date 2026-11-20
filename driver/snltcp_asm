@@ -1,10 +1,10 @@
-; SNLTCP Driver 0.1.11 -- guarded resident HELLO milestone.
+; SNLTCP Driver 1.0.0 -- Milestone 1 release.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
 ; Load into RESPR, CALL entry. Never overwrite a registered image.
 ; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
-; SNL supports reading, creating and overwriting files. TCP OPEN remains a stub.
+; SNL files and one TCP socket share a negotiated daemon session.
 
 c_size   equ      524
 r_batch  equ      128
@@ -21,7 +21,6 @@ st_tcop  equ      32
 ct_error equ      0
 ct_seq   equ      4
 ct_mode  equ      6
-ct_dead  equ      7
 ct_count equ      8
 
          bra.s    boot
@@ -30,14 +29,14 @@ state    dc.l     $534E5431                 ; +4: diagnostic magic SNT1
          dc.l     0                        ; +8: last install/remove result
          dc.l     0                        ; +12: serial channel ID
          dc.l     0                        ; +16: resolved serial CDB
-         dc.b     0,0,0,0                  ; +20: flags, guard, stage, reserved
+         dc.b     0,0,0,0                  ; +20: flags, guard, stage, session ready
          dc.l     0,0                      ; +24: host epoch
          dc.l     0,0                      ; +32/+36: SNL/TCP OPEN attempts
 unentry  jmp      remove(pc)                ; entry+40: remove this image
 heentry  jmp      rescall(pc)               ; entry+44: guarded resident HELLO
 control  dc.l     0                        ; entry+48: HELLO result
          dc.w     $5302                    ; entry+52: sequence
-         dc.b     0,0                      ; entry+54: direct mode, +55: poisoned
+         dc.b     0,0                      ; entry+54: direct mode, +55: reserved
          dc.l     0                        ; entry+56: successful HELLO calls
 
 boot     movem.l  d1-d7/a0-a6,-(a7)
@@ -61,11 +60,11 @@ init     lea      state(pc),a5
          bne      ready
          tst.b    st_flags(a5)
          bne      initbusy                  ; incomplete cleanup: remove first
+         clr.b    st_stage+1(a5)
          clr.l    st_error(a5)
          lea      control(pc),a1
          clr.l    ct_error(a1)
          clr.b    ct_mode(a1)
-         clr.b    ct_dead(a1)
          lea      cleanerr(pc),a1
          clr.l    (a1)
          move.b   #1,st_stage(a5)
@@ -102,9 +101,6 @@ init     lea      state(pc),a5
          clr.l    (a1)
          clr.l    c_size(a1)
          clr.l    c_size+c_size(a1)
-         bsr      linkinit                  ; RESET/HELLO before publishing devices
-         tst.l    d0
-         bne      initfail
          bsr      setlinks
          move.b   #6,st_stage(a5)
          lea      snlbase+24(pc),a0
@@ -202,17 +198,17 @@ setlinks lea      snlbase(pc),a1
          lea      state(pc),a2
          move.l   a2,$48(a1)
          lea      tcpbase(pc),a1
-         lea      notimpl(pc),a2
+         lea      tcpio(pc),a2
          move.l   a2,$1C(a1)
          lea      tcpopen(pc),a2
          move.l   a2,$20(a1)
-         lea      devclose(pc),a2
+         lea      tcpclose(pc),a2
          move.l   a2,$24(a1)
          lea      state(pc),a2
          move.l   a2,$28(a1)
          rts
 
-; Resident code stays in RESPR even after removal. No channels succeed yet.
+; Resident code stays in RESPR even after removal.
 remove   movem.l  d1-d7/a0-a6,-(a7)
          lea      state(pc),a5
          tas      st_guard(a5)
@@ -220,6 +216,7 @@ remove   movem.l  d1-d7/a0-a6,-(a7)
          lea      livefile(pc),a1
          tst.w    (a1)
          bne      remfiles
+         clr.b    st_stage+1(a5)
          bclr     #3,st_flags(a5)
          bsr      cleanup
          move.l   d0,st_error(a5)
@@ -294,15 +291,39 @@ tcpopen  cmpi.w   #4,(a0)
          lea      state(pc),a2
          tas      st_guard(a2)
          bne      entbusy
-; Diagnostic stub: only four extra supervisor-stack bytes, no stack switch.
-; Keep the TAS guard. SNL's hardware-tested entry remains unchanged.
-         addq.l   #1,st_tcop(a2)
-         clr.b    st_guard(a2)
-         move.l   (a7)+,a2
-         moveq    #-19,d0
-         rts
+         lea      stacktop(pc),a2
+         move.l   a7,-(a2)
+         move.l   a2,a7
+         movem.l  d1-d7/a0-a6,-(a7)
+         bsr      tcpnew
+         tst.l    d0
+         bne      stubout
+         move.l   a0,28(a7)
+         bra      stubout
 notfound moveq    #-7,d0
          rts
+tcpio    move.l   a2,-(a7)
+         lea      state(pc),a2
+         tas      st_guard(a2)
+         bne      entbusy
+         lea      stacktop(pc),a2
+         move.l   a7,-(a2)
+         move.l   a2,a7
+         movem.l  d1-d7/a0-a6,-(a7)
+         bsr      tcpdata
+         move.l   d1,(a7)
+         move.l   a1,32(a7)
+         bra      stubout
+tcpclose move.l   a2,-(a7)
+         lea      state(pc),a2
+         tas      st_guard(a2)
+         bne      entbusy
+         lea      stacktop(pc),a2
+         move.l   a7,-(a2)
+         move.l   a2,a7
+         movem.l  d1-d7/a0-a6,-(a7)
+         bsr      tcpdrop
+         bra      stubout
 snlio    move.l   a2,-(a7)
          lea      state(pc),a2
          tas      st_guard(a2)
@@ -314,7 +335,7 @@ snlio    move.l   a2,-(a7)
          bsr      fileio
          move.l   d1,(a7)
          move.l   a1,32(a7)
-         bra.s    stubout
+         bra      stubout
 snlclose move.l   a2,-(a7)
          lea      state(pc),a2
          tas      st_guard(a2)
@@ -326,10 +347,10 @@ snlclose move.l   a2,-(a7)
          bsr      filecl
 stubout  lea      control(pc),a2
          clr.b    ct_mode(a2)
-         lea      state(pc),a2
-         clr.b    st_guard(a2)
          movem.l  (a7)+,d1-d7/a0-a6
          move.l   (a7),a7
+         lea      state(pc),a2
+         clr.b    st_guard(a2)
          move.l   (a7)+,a2
          tst.l    d0
          rts
@@ -338,8 +359,262 @@ entbusy  move.l   (a7)+,a2
          rts
 notimpl  moveq    #-19,d0
          rts
-devclose moveq    #0,d0
-         rts                               ; no successful channels in this build
+; One ordinary I/O CDB, allocated only after name parsing succeeds.
+tcpnew   lea      state(pc),a2
+         addq.l   #1,st_tcop(a2)
+         cmpi.b   #1,d3
+         bhi      tbadname
+         lea      tcpused(pc),a2
+         tst.b    (a2)
+         bne      tbusy
+         bsr      tparse
+         bne      filer
+         move.l   #$8C,d1
+         move.w   $C0,a2
+         jsr      (a2)
+         tst.l    d0
+         bne      filer
+         move.l   a0,a5
+         bsr      tcpx
+         bne.s    tfree
+         cmpi.b   #4,5(a2)
+         beq.s    tconnerr
+         tst.b    5(a2)
+         bne.s    topbad
+         cmpi.w   #12,d4
+         bne.s    topbad
+         move.l   8(a2),$70(a5)
+         bsr      stamp
+         clr.l    $84(a5)                   ; cached offset and remaining count
+         clr.b    $88(a5)                   ; EOF
+         lea      tcpused(pc),a2
+         st       (a2)
+         lea      livefile(pc),a2
+         addq.w   #1,(a2)
+         move.l   a5,a0
+         moveq    #0,d0
+         rts
+topbad   bsr      filebad
+         bra.s    tfree
+tconnerr moveq    #-13,d0                   ; host could not connect
+tfree    move.l   d0,d5
+         move.l   a5,a0
+         move.w   $C2,a4
+         jsr      (a4)
+         move.l   d5,d0
+         rts
+tbusy    moveq    #-9,d0
+         rts
+
+tcpdrop  move.l   a0,a5
+         bsr      chanok
+         bne.s    tcleanup
+         moveq    #4,d0
+         bsr      thandle
+         bne.s    tcleanup
+         bsr      fempty
+tcleanup lea      tcpused(pc),a2
+         clr.b    (a2)
+         lea      livefile(pc),a2
+         subq.w   #1,(a2)
+         bsr      tfree
+         moveq    #0,d0                     ; the OS must release the local slot
+         rts
+
+; Poll/byte/string reads keep one small socket buffer. String operations
+; retain D1 progress and A1 advancement for scheduler re-entry.
+tcpdata  move.l   a0,a5
+         move.l   d0,d7
+         bsr      chanok
+         bne      filer
+         cmpi.b   #5,d7
+         beq      twbyte
+         cmpi.b   #6,d7
+         beq      twblock
+         cmpi.b   #7,d7
+         beq      twblock
+         cmpi.b   #3,d7
+         beq.s    trstr
+         cmpi.b   #1,d7
+         bhi      fileni
+         bra.s    trcheck
+trstr    cmp.w    d2,d1
+         bhs      tdok
+trcheck  tst.w    $86(a5)
+         bne      trcached
+         tst.b    $88(a5)
+         bne      feof
+         lea      request(pc),a2
+         move.b   #2,2(a2)
+         move.l   $70(a5),8(a2)
+         move.w   #6,6(a2)
+         move.w   #128,12(a2)
+         bsr      tcpx
+         bne      filer
+         cmpi.b   #4,5(a2)
+         beq      tsockerr
+         tst.b    5(a2)
+         beq.s    trfill
+         cmpi.w   #8,d4
+         bne      filebad
+         cmpi.b   #1,5(a2)
+         beq      tpend
+         cmpi.b   #2,5(a2)
+         bne      filebad
+         st       $88(a5)
+         bra      feof
+trfill   subq.w   #8,d4
+         beq      filebad
+         cmpi.w   #128,d4
+         bhi      filebad
+         clr.w    $84(a5)
+         move.w   d4,$86(a5)
+         lea      8(a2),a2
+         lea      tcprx(pc),a3
+         subq.w   #1,d4
+trcopy   move.b   (a2)+,(a3)+
+         dbra     d4,trcopy
+trcached tst.b    d7
+         beq    tdok
+         lea      tcprx(pc),a2
+         adda.w   $84(a5),a2
+         cmpi.b   #3,d7
+         beq.s    trmany
+         moveq    #0,d1
+         move.b   (a2),d1
+         addq.w   #1,$84(a5)
+         subq.w   #1,$86(a5)
+         bra    tdok
+trmany   move.b   (a2)+,(a1)+
+         addq.w   #1,$84(a5)
+         subq.w   #1,$86(a5)
+         addq.w   #1,d1
+         cmp.w    d2,d1
+         bhs    tdok
+         tst.w    $86(a5)
+         bne.s    trmany
+tpend    moveq    #-1,d0
+         rts
+tsockerr cmpi.w   #8,d4
+         bne      filebad
+         moveq    #-13,d0
+         rts
+tdok     moveq    #0,d0
+         rts
+
+twbyte   moveq    #1,d6
+         lea      request(pc),a2
+         move.b   d1,12(a2)
+         bra.s    twsend
+twblock  cmp.w    d2,d1
+         bhs    tdok
+         move.w   d2,d6
+         sub.w    d1,d6
+         cmpi.w   #128,d6
+         bls.s    twsize
+         move.w   #128,d6
+twsize   lea      request+12(pc),a2
+         move.l   a1,a3
+         move.w   d6,d4
+         subq.w   #1,d4
+twcopy   move.b   (a3)+,(a2)+
+         dbra     d4,twcopy
+twsend   lea      request(pc),a2
+         move.b   #3,2(a2)
+         move.l   $70(a5),8(a2)
+         move.w   d6,d4
+         addq.w   #4,d4
+         move.w   d4,6(a2)
+         bsr      tcpx
+         bne      filer
+         cmpi.b   #4,5(a2)
+         beq      tsockerr
+         cmpi.w   #10,d4
+         bne      filebad
+         moveq    #0,d4
+         move.w   8(a2),d4
+         cmp.w    d6,d4
+         bhi      filebad
+         tst.b    5(a2)
+         beq.s    twcount
+         cmpi.b   #1,5(a2)
+         bne      filebad
+         tst.w    d4
+         bne      filebad
+twcount  tst.w    d4
+         beq    tpend
+         cmpi.b   #5,d7
+         beq    tdok
+         add.w    d4,d1
+         adda.w   d4,a1
+         cmp.w    d2,d1
+         bhs    tdok
+         bra    tpend
+
+thandle  lea      request(pc),a2
+         move.b   d0,2(a2)
+         move.w   #4,6(a2)
+         move.l   $70(a5),8(a2)
+tcpx     lea      request(pc),a2
+         move.b   #2,1(a2)
+         bra      netx
+
+tparse   moveq    #0,d4
+         move.w   (a0),d4
+         subq.w   #4,d4
+         cmpi.w   #3,d4
+         blo      tbadname
+         cmpi.w   #134,d4
+         bhi      tbadname
+         addq.l   #6,a0
+         lea      request(pc),a2
+         lea      10(a2),a1
+         moveq    #0,d5
+hostchar moveq    #0,d0
+         move.b   (a0)+,d0
+         subq.w   #1,d4
+         cmpi.b   #':',d0
+         beq.s    portbeg
+         cmpi.b   #33,d0
+         blo      tbadname
+         cmpi.b   #127,d0
+         bhs      tbadname
+         cmpi.w   #128,d5
+         bhs      tbadname
+         move.b   d0,(a1)+
+         addq.w   #1,d5
+         tst.w    d4
+         bne.s    hostchar
+         bra      tbadname
+portbeg  tst.w    d5
+         beq      tbadname
+         tst.w    d4
+         beq      tbadname
+         cmpi.w   #5,d4
+         bhi      tbadname
+         moveq    #0,d6
+portchar moveq    #0,d0
+         move.b   (a0)+,d0
+         subi.b   #'0',d0
+         cmpi.b   #9,d0
+         bhi      tbadname
+         mulu     #10,d6
+         add.l    d0,d6
+         cmpi.l   #65535,d6
+         bhi      tbadname
+         subq.w   #1,d4
+         bne.s    portchar
+         tst.w    d6
+         beq      tbadname
+         move.w   d6,8(a2)
+         addq.w   #2,d5
+         move.w   d5,6(a2)
+         move.b   #1,2(a2)
+         moveq    #0,d0
+         rts
+tbadname moveq    #-12,d0
+         rts
+
 
 ; Filesystem callbacks. A5 is the filesystem CDB.
 fileopen cmpi.b   #$FF,$1C(a0)
@@ -381,6 +656,7 @@ fnopen   bsr      filex
          bne      filebad
          cmpi.w   #16,d4
          bne      filebad
+         bsr      stamp
          move.l   8(a2),$70(a5)
          move.l   a1,$74(a5)
          move.l   12(a2),$24(a5)
@@ -472,6 +748,18 @@ fmutate  bsr      filex
          bra      fempty
 
 fileio   move.l   a0,a5
+         move.l   d0,-(a7)
+         bsr      chanok
+         beq.s    fkey
+         addq.l   #4,a7
+         rts
+fkey     move.l   (a7)+,d0
+         cmpi.b   #$42,d0
+         beq      fpos
+         cmpi.b   #$43,d0
+         beq      frel
+         cmpi.b   #$4B,d0
+         beq      ftrunc
          cmpi.b   #$4C,d0
          beq      fdate
          cmpi.b   #$4D,d0
@@ -576,10 +864,7 @@ feof     moveq    #-10,d0
 ; Three resident cache slots. Prefer the matching channel, then an empty
 ; slot. If all are occupied, replace slots in round-robin order.
 ; Return A2=data, D2.L=bytes consumed, or a QDOS error.
-fread    lea      control(pc),a2
-         tst.b    ct_dead(a2)
-         bne      fxread
-         lea      caches(pc),a4
+fread    lea      caches(pc),a4
          suba.l   a3,a3
          moveq    #2,d1
          move.l   $70(a5),d0
@@ -653,8 +938,6 @@ cached   sub.l    d0,d2
          move.w   d6,d2
 fadvance add.l    d2,$20(a5)
          moveq    #0,d0
-         rts
-fxread   moveq    #-13,d0
          rts
 
 ; Original modes 1 (shared read) and 4 (directory) disallow writes.
@@ -765,6 +1048,35 @@ fempty   cmpi.w   #8,d4
          bne      filebad
          rts
 
+frel     add.l    $20(a5),d1
+         bvs.s    fposend
+fpos     tst.l    d1
+         bmi.s    fposbeg
+         cmp.l    $24(a5),d1
+         bhi.s    fposend
+         moveq    #0,d0
+         bra.s    fpossave
+fposbeg  moveq    #0,d1
+         bra.s    fposclip
+fposend  move.l   $24(a5),d1
+fposclip moveq    #-10,d0
+fpossave move.l   d1,$20(a5)
+         rts
+
+ftrunc   cmpi.b   #1,$78(a5)
+         beq      fwro
+         cmpi.b   #4,$78(a5)
+         beq      fwro
+         lea      request(pc),a2
+         move.b   #15,2(a2)
+         move.w   #8,6(a2)
+         move.l   $70(a5),8(a2)
+         move.l   $20(a5),12(a2)
+         bsr      fmutate
+         bne      filer
+         move.l   $20(a5),$24(a5)
+         rts
+
 ; Metadata operations preserve A1. D5 holds the incoming key across filex.
 fdate    moveq    #12,d0
          bra.s    fmeta
@@ -862,6 +1174,8 @@ fhandle  lea      request(pc),a2
          rts
 
 filecl   move.l   a0,a5
+         bsr      chanok
+         bne      fclfree
          lea      request(pc),a2
          move.b   #4,2(a2)
          move.w   #4,6(a2)
@@ -889,18 +1203,25 @@ fclfree  move.l   d0,d5
          rts
 
 ; Preserve operation state across the direct serial calls.
-filex    movem.l  d1-d3/d5-d7/a0-a1/a3-a6,-(a7)
-         lea      control(pc),a1
-         tst.b    ct_dead(a1)
-         bne      fxdead
+filex    lea      request(pc),a2
+         move.b   #1,1(a2)
+netx     movem.l  d1-d3/d5-d7/a0-a1/a3-a6,-(a7)
+         moveq    #1,d7                     ; retry once only after explicit refusal
+netstart lea      control(pc),a1
          move.b   #1,ct_mode(a1)
+         bsr      ensure
+         bne      fxreturn
          addq.w   #1,ct_seq(a1)
          lea      request(pc),a2
+         cmpi.b   #1,1(a2)
+         bne.s    fxsend
          cmpi.b   #3,2(a2)
          beq.s    fclrca
          cmpi.b   #4,2(a2)
          beq.s    fclrca
          cmpi.b   #11,2(a2)
+         beq.s    fclrca
+         cmpi.b   #15,2(a2)
          bne.s    fxsend
 fclrca   lea      caches(pc),a1
          move.l   $70(a5),d1
@@ -912,34 +1233,44 @@ fxscan   cmp.l    (a1),d1
          bra.s    fxsend
 fxclear  clr.l    (a1)
 fxsend   lea      control(pc),a1
-         move.b   #1,1(a2)
          move.b   ct_seq(a1),3(a2)
          move.b   ct_seq+1(a1),4(a2)
          move.w   6(a2),d4
          addq.w   #8,d4
          bsr      sendfrm
          tst.l    d0
-         bne.s    fxfailed
+         bne      fxfailed
          bsr      recvfrm
          tst.l    d0
-         bne.s    fxfailed
+         bne      fxfailed
          lea      request(pc),a1
-         cmpi.b   #1,1(a2)
-         bne.s    fxfailed
+         move.b   1(a1),d0
+         cmp.b    1(a2),d0
+         bne      fxfailed
          move.b   2(a1),d0
          ori.b    #$80,d0
          cmp.b    2(a2),d0
-         bne.s    fxfailed
+         bne      fxfailed
          move.b   3(a1),d0
          cmp.b    3(a2),d0
-         bne.s    fxfailed
+         bne      fxfailed
          move.b   4(a1),d0
          cmp.b    4(a2),d0
-         bne.s    fxfailed
-         cmpi.b   #5,5(a2)
+         bne      fxfailed
+         cmpi.b   #6,5(a2)
+         bne.s    fxqdos
+         cmpi.w   #8,d4
+         bne      fxfailed
+         bsr      filebad
+         cmpi.b   #1,2(a1)                 ; fresh OPEN never executed
+         bne      fxreturn
+         subq.w   #1,d7
+         bpl      netstart
+         bra      fxreturn
+fxqdos   cmpi.b   #5,5(a2)
          bne.s    fxok
          cmpi.w   #9,d4
-         bne.s    fxfailed
+         bne      fxfailed
          move.b   8(a2),d0
          ext.w    d0
          ext.l    d0
@@ -949,14 +1280,31 @@ fxsend   lea      control(pc),a1
 fxok     moveq    #0,d0
          bra.s    fxreturn
 fxfailed bsr      filebad
-         bra.s    fxreturn
-fxdead   moveq    #-13,d0
 fxreturn movem.l  (a7)+,d1-d3/d5-d7/a0-a1/a3-a6
          tst.l    d0
          rts
-filebad  lea      control(pc),a2
-         move.b   #1,ct_dead(a2)
+filebad  lea      state(pc),a2
+         clr.b    st_stage+1(a2)
          moveq    #-13,d0
+         rts
+
+; Every live channel belongs to exactly one negotiated daemon epoch.
+stamp    lea      state(pc),a3
+         move.l   st_epoch(a3),$7A(a5)
+         move.l   st_epoch+4(a3),$7E(a5)
+         rts
+chanok   lea      state(pc),a2
+         tst.b    st_stage+1(a2)
+         beq.s    chstal
+         move.l   $7A(a5),d0
+         cmp.l    st_epoch(a2),d0
+         bne.s    chstal
+         move.l   $7E(a5),d0
+         cmp.l    st_epoch+4(a2),d0
+         bne.s    chstal
+         moveq    #0,d0
+         rts
+chstal moveq   #-13,d0
          rts
 
 ; BASIC control entry. SMS.XTOP runs the continuation in supervisor mode
@@ -975,8 +1323,6 @@ resbody  move.l   a2,-(a7)
          btst     #3,st_flags(a2)
          beq      resoff
          lea      control(pc),a1
-         tst.b    ct_dead(a1)
-         bne      resdead
          lea      stacktop(pc),a2
          move.l   a7,-(a2)
          move.l   a2,a7
@@ -984,6 +1330,8 @@ resbody  move.l   a2,-(a7)
          lea      state(pc),a5
          lea      control(pc),a4
          move.b   #1,ct_mode(a4)
+         bsr      ensure
+         bne      resdone
          addq.w   #1,ct_seq(a4)
          lea      request(pc),a2
          clr.b    1(a2)
@@ -1012,22 +1360,18 @@ resepoch cmpm.b   (a1)+,(a2)+
          addq.l   #1,ct_count(a4)
          moveq    #0,d0
          bra.s    resdone
-resfail  lea      control(pc),a4
-         move.b   #1,ct_dead(a4)            ; uncertain exchange: no automatic retry
-         moveq    #-13,d0
+resfail  bsr      filebad
 resdone  lea      control(pc),a4
          move.l   d0,ct_error(a4)
          clr.b    ct_mode(a4)
-         lea      state(pc),a2
-         clr.b    st_guard(a2)
          movem.l  (a7)+,d1-d7/a0-a6
          move.l   (a7),a7
+         lea      state(pc),a2
+         clr.b    st_guard(a2)
          move.l   (a7)+,a2
          tst.l    d0
          rts
 resoff   moveq    #-19,d0
-         bra.s    researly
-resdead  moveq    #-13,d0
 researly clr.b    st_guard(a2)
          bra.s    ressave
 resbusy  moveq    #-9,d0                    ; leave another operation's lock intact
@@ -1061,15 +1405,41 @@ serdir   movem.l  d2-d7/a0-a6,-(a7)
          tst.l    d0
          rts
 
-; Installation-only handshake, from BASIC before driver registration.
-; Uses ordinary serial traps here; resident callbacks never nest TRAP #3.
+; Establish the session before the first file request. No application
+; request has been sent if this fails, so leave startup retryable.
+ensure   lea      state(pc),a2
+         tst.b    st_stage+1(a2)
+         bne.s    ensready
+         movem.l  d1-d7/a0-a6,-(a7)
+         lea      request(pc),a2
+         move.l   (a2),-(a7)
+         move.l   4(a2),-(a7)
+         lea      state(pc),a5
+         bsr      linkinit
+         lea      request(pc),a2
+         move.l   (a7)+,4(a2)
+         move.l   (a7)+,(a2)
+         tst.l    d0
+         bne.s    ensfail
+         lea      caches(pc),a1
+         clr.l    (a1)
+         clr.l    c_size(a1)
+         clr.l    c_size+c_size(a1)
+         move.b   #1,st_stage+1(a5)
+         bra.s    ensret
+ensfail  moveq    #-13,d0
+ensret   movem.l  (a7)+,d1-d7/a0-a6
+         tst.l    d0
+         rts
+ensready moveq    #0,d0
+         rts
+
 linkinit move.l   st_serid(a5),a0
          lea      request(pc),a2
          clr.b    1(a2)
          clr.w    6(a2)
-         move.b   #$53,3(a2)
          move.b   #1,2(a2)
-         move.b   #1,4(a2)
+         bsr      linkseq
          moveq    #8,d4
          bsr      sendfrm
          tst.l    d0
@@ -1087,7 +1457,7 @@ savepoch move.b   (a1)+,(a2)+
          dbra     d2,savepoch
          lea      request(pc),a2
          clr.b    2(a2)
-         move.b   #2,4(a2)
+         bsr      linkseq
          moveq    #8,d4
          bsr      sendfrm
          tst.l    d0
@@ -1108,6 +1478,11 @@ cmpepoch cmpm.b   (a1)+,(a2)+
          bra.s    linkret
 linkbad  moveq    #-13,d0
 linkret  rts
+linkseq  lea      control(pc),a1
+         addq.w   #1,ct_seq(a1)
+         move.b   ct_seq(a1),3(a2)
+         move.b   ct_seq+1(a1),4(a2)
+         rts
 
 ; Verify expected link reply, sequence bytes, status and negotiated limit.
 ; recvfrm already checked framing, declared length, version and CRC.
@@ -1216,7 +1591,12 @@ rxblock  lea      rxtries(pc),a1
          beq      rxfailed
          bsr      clock
          sub.l    d6,d0
-         cmpi.l   #10,d0
+         lea      state(pc),a1
+         tst.b    st_stage+1(a1)
+         bne.s    rxactive
+         cmpi.l   #3,d0
+         bhs      rxfailed
+rxactive cmpi.l   #10,d0
          bhs      rxfailed
          lea      rawbuf(pc),a1
          moveq    #0,d1
@@ -1285,7 +1665,21 @@ rxcrc    moveq    #0,d1
          dbra     d3,rxcrc
          tst.w    d7
          bne.s    newframe
-         move.l   a4,a2
+         lea      state(pc),a2
+         tst.b    st_stage+1(a2)
+         bne.s    rxvalid
+         lea      request(pc),a2
+         move.b   2(a2),d0
+         ori.b    #$80,d0
+         cmp.b    2(a4),d0
+         bne.s    newframe
+         move.b   3(a2),d0
+         cmp.b    3(a4),d0
+         bne.s    newframe
+         move.b   4(a2),d0
+         cmp.b    4(a4),d0
+         bne.s    newframe
+rxvalid  move.l   a4,a2
          subq.w   #2,d4
          moveq    #0,d0
          bra.s    rxexit
@@ -1342,10 +1736,12 @@ sername  dc.w     7
          dc.b     'SER2IDR',0
 request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
+tcpused  dc.b     0,0
+tcprx    ds.b     128
 livefile dc.w     0
-banner   dc.w     63
-         dc.b     'SNLTCP Driver 0.1.11  BSD 2-clause',10
-         dc.b     'Copyright 2026 Steve Jennen',10,0
+banner   dc.w     62
+         dc.b     'SNLTCP Driver 1.0.0  BSD 2-clause',10
+         dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset
 caches   ds.b     1572                     ; three slots: handle, offset, length, status, data
