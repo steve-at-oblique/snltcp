@@ -221,5 +221,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 QL assembly and hardware verification require the Talent/Quanta assembler and
 actual QL environment. Passing host tests does not establish hardware readiness.
 
-`requirements.txt` contains the original discussion, not Python dependencies.
-The TCP component contains its own Python dependency file.
+SNLTCP's Python dependencies are listed in [`host/requirements.txt`](../host/requirements.txt).
