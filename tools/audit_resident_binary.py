@@ -24,8 +24,9 @@ from unicorn import m68k_const as reg
 class Audit:
     def __init__(self, binary, directory, stock_qdos=False):
         self.multi_socket = any(b'SNLTCP Driver ' + version + b' ' in binary
-                                for version in (b'1.1.0', b'1.1.1'))
+                                for version in (b'1.1.0', b'1.1.1', b'1.1.2'))
         self.stock_qdos = stock_qdos
+        self.stock_fixed_header = stock_qdos and b'SNLTCP Driver 1.1.2 ' in binary
         self.rom_kicks = 0
         self.lazy_start = self.multi_socket or any(b'SNLTCP Driver ' + version + b' ' in binary
                               for version in (b'0.1.12', b'1.0.0', b'1.0.1'))
@@ -324,7 +325,8 @@ class Audit:
         header = len(payload).to_bytes(4, 'big') + b'\x00\x01' + (2048).to_bytes(4, 'big') + bytes(4)
         self.u.mem_write(buffer, header)
         self.write('a1', buffer)
-        self.write('d2', len(header))
+        # Stock SBYTES passes a fixed header without setting D2.
+        self.write('d2', 0 if self.stock_fixed_header else len(header))
         self.write('d0', 0x46)
         self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
         assert self.read('d1') == 14
