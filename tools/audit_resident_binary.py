@@ -22,8 +22,11 @@ from unicorn import m68k_const as reg
 
 
 class Audit:
-    def __init__(self, binary, directory):
-        self.multi_socket = b'SNLTCP Driver 1.1.0 ' in binary
+    def __init__(self, binary, directory, stock_qdos=False):
+        self.multi_socket = any(b'SNLTCP Driver ' + version + b' ' in binary
+                                for version in (b'1.1.0', b'1.1.1'))
+        self.stock_qdos = stock_qdos
+        self.rom_kicks = 0
         self.lazy_start = self.multi_socket or any(b'SNLTCP Driver ' + version + b' ' in binary
                               for version in (b'0.1.12', b'1.0.0', b'1.0.1'))
         self.bounded_wait = self.multi_socket or b'SNLTCP Driver 1.0.1 ' in binary
@@ -45,7 +48,12 @@ class Audit:
         self.u.mem_map(0, 0x400000)
         self.u.mem_write(self.base, binary)
         self.write('sr', 0)
-        self.store(self.sysvars, int.from_bytes(b'SMSQ', 'big'))
+        if stock_qdos:
+            self.store(self.sysvars + 0x40, 0x37000)
+            self.store(0x37004, 0x2d14)
+            self.u.mem_write(0x2d14, bytes.fromhex('40e7007c070051c4'))
+        else:
+            self.store(self.sysvars, int.from_bytes(b'SMSQ', 'big'))
         self.u.mem_write(self.sysvars + 0xa7, b'\x15')
         self.store(self.sysvars + 0x78, self.table)
         self.store(self.table + 12, self.cdb)
@@ -84,6 +92,8 @@ class Audit:
         operation = self.read('d0')
         if direct:
             self.direct_calls += 1
+            if self.stock_qdos:
+                assert self.rom_kicks == self.direct_calls
             assert self.read('a0') == self.cdb
             assert self.read('a3') == self.driver - 24
             assert self.read('a6') == self.sysvars
@@ -155,6 +165,10 @@ class Audit:
         elif number == 34:
             if operation == 1:
                 assert self.read('d1') == 0
+                address = self.read('a0')
+                size = int.from_bytes(self.u.mem_read(address, 2), 'big')
+                expected = b'SER2H' if self.stock_qdos else b'SER2IDR'
+                assert bytes(self.u.mem_read(address + 2, size)) == expected
                 self.write('a0', 655363)
             else:
                 assert operation == 2
@@ -166,7 +180,17 @@ class Audit:
         self.write('pc', pc + 2)
 
     def code(self, cpu, pc, size, data):
-        if pc == 0x6000:
+        if pc == 0x2d14 and self.stock_qdos:
+            assert self.read('sr') & 0x2000
+            assert self.read('a6') == self.sysvars
+            assert self.read('d3') in (0, 1)
+            self.rom_kicks += 1
+            self.u.mem_write(self.sysvars + 0x30, (self.rom_kicks // 20).to_bytes(2, 'big'))
+            self.write('d0', 0xdead00)
+            self.write('d3', 0xdead00)
+            self.write('a2', 0xdead00)
+            self.rts()
+        elif pc == 0x6000:
             self.write('d0', 0)
             self.rts()
         elif pc == 0x6400:
@@ -795,32 +819,13 @@ class Audit:
         assert bytes(self.u.mem_read(self.base + 20, 1)) == b'\x0f'
         if self.lazy_start:
             self.check_late_start()
-        frames_before = len(self.frames)
-        traps_before = self.trap3_calls
-        for count in (1, 2):
-            self.run(44, 0)
-            assert self.load(self.base + 56) == count
-        assert self.trap3_calls == traps_before, 'resident HELLO used TRAP #3'
-        assert [(f.service, f.operation) for f in self.frames[frames_before:]] == [(0, 0), (0, 0)]
-        self.offline = True
-        self.run(44, -13)
-        if self.lazy_start:
-            assert bytes(self.u.mem_read(self.base + 23, 1)) == b'\x00'
-            self.offline = False
-            self.run(44, 0)
-            assert self.load(self.base + 56) == 3
+        if self.stock_qdos:
+            self.run(44, -19)
+            self.run(40, 0)
+            self.run(0, 0)
+            print('PASS: stock SER2H install, remove and reinstall')
         else:
-            assert bytes(self.u.mem_read(self.base + 55, 1)) == b'\x01'
-            calls = self.direct_calls
-            self.run(44, -13)
-            assert self.direct_calls == calls, 'poisoned link replayed a request'
-        self.run(40, 0)
-        assert self.load(self.base + 12) == self.load(self.base + 16) == 0
-        self.offline = False
-        self.run(0, 0)
-        self.run(44, 0)
-        assert self.load(self.base + 56) == (4 if self.lazy_start else 3)
-        print('PASS: install, resident HELLO twice, timeout, recovery policy, remove, reinstall, HELLO')
+            self.check_hello()
         print(f'Direct serial calls: {self.direct_calls}; managed install serial calls: {self.trap3_calls}')
         if self.files_supported:
             self.check_file()
@@ -848,15 +853,45 @@ class Audit:
             self.check_multiplexing()
         self.backend.close()
 
+    def check_hello(self):
+        frames_before = len(self.frames)
+        traps_before = self.trap3_calls
+        for count in (1, 2):
+            self.run(44, 0)
+            assert self.load(self.base + 56) == count
+        assert self.trap3_calls == traps_before, 'resident HELLO used TRAP #3'
+        assert [(f.service, f.operation) for f in self.frames[frames_before:]] == [(0, 0), (0, 0)]
+        self.offline = True
+        self.run(44, -13)
+        if self.lazy_start:
+            assert bytes(self.u.mem_read(self.base + 23, 1)) == b'\x00'
+            self.offline = False
+            self.run(44, 0)
+            assert self.load(self.base + 56) == 3
+        else:
+            assert bytes(self.u.mem_read(self.base + 55, 1)) == b'\x01'
+            calls = self.direct_calls
+            self.run(44, -13)
+            assert self.direct_calls == calls, 'poisoned link replayed a request'
+        self.run(40, 0)
+        assert self.load(self.base + 12) == self.load(self.base + 16) == 0
+        self.offline = False
+        self.run(0, 0)
+        self.run(44, 0)
+        assert self.load(self.base + 56) == (4 if self.lazy_start else 3)
+        print('PASS: install, resident HELLO twice, timeout, recovery policy, remove, reinstall, HELLO')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary')
+    parser.add_argument('--stock-qdos', action='store_true',
+                        help='model the stock SER2H port and ROM serial scheduler task')
     args = parser.parse_args()
     binary = Path(args.binary).read_bytes()
     print('SHA-256:', hashlib.sha256(binary).hexdigest())
     with tempfile.TemporaryDirectory() as directory:
-        Audit(binary, directory).check()
+        Audit(binary, directory, stock_qdos=args.stock_qdos).check()
 
 
 if __name__ == '__main__':

@@ -1,9 +1,9 @@
-; SNLTCP Driver 1.1.0 -- Multiple TCP channels and serial reply matching.
+; SNLTCP Driver 1.1.1 -- Stock QDOS serial compatibility.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
 ; Load into RESPR, CALL entry. Never overwrite a registered image.
-; SNL1_..SNL8_ and TCP_ registrations share one job-zero SER2IDR channel.
+; SNL1_..SNL8_ and TCP_ registrations share one job-zero serial channel.
 ; SNL files and TCP sockets share a negotiated daemon session.
 
 c_size   equ      524
@@ -79,19 +79,28 @@ init     lea      state(pc),a5
          move.b   #1,st_stage(a5)
          moveq    #0,d0                     ; MT.INF
          trap     #1
+         lea      romtx(pc),a1
+         clr.l    (a1)
          cmpi.l   #$534D5351,(a0)
-         bne      wrongos
+         bne.s    initqdos
          move.b   $A7(a0),d0
          andi.b   #$1F,d0
          cmpi.b   #21,d0
          bne      wrongos
-         move.b   #2,st_stage(a5)
+         bra.s    initname
+initqdos bsr      findrom
+         bne      wrongos
+initname move.b  #2,st_stage(a5)
          bsr      namescan                  ; refuse an existing SNL registration
          tst.l    d0
          bne      initfail
          move.b   #3,st_stage(a5)
          lea      sername(pc),a0
-         moveq    #0,d1                     ; serial owner is job zero
+         lea      romtx(pc),a1
+         tst.l    (a1)
+         beq.s    initport
+         lea      romname(pc),a0
+initport moveq    #0,d1                     ; serial owner is job zero
          moveq    #0,d3
          moveq    #1,d0
          trap     #2
@@ -145,6 +154,36 @@ initdone move.l   d0,st_error(a5)
          tst.l    d0
          rts
 lockbusy moveq    #-9,d0                    ; do not release another caller's lock
+         rts
+
+; Recognize the stock QDOS serial service in the live scheduler list.
+; The standalone SNL driver uses this signature for the ROM's RTE entry.
+; A0 stays the system-variable base. Unknown ROMs fail before serial OPEN.
+findrom  move.l   $40(a0),a1
+         moveq    #31,d3
+romscan  move.l   a1,d0
+         beq.s    rombad
+         btst     #0,d0
+         bne.s    rombad
+         move.l   4(a1),a2
+         move.l   a2,d0
+         beq.s    romnext
+         btst     #0,d0
+         bne.s    romnext
+         cmpi.l   #$BFF2,d0
+         bhi.s    romnext
+         cmpi.l   #$40E7007C,(a2)
+         bne.s    romnext
+         cmpi.l   #$070051C4,4(a2)
+         bne.s    romnext
+         lea      romtx(pc),a1
+         move.l   a2,(a1)
+         move.w   $30(a0),4(a1)            ; SV.POLLM frame baseline
+         moveq    #0,d0
+         rts
+romnext  move.l   (a1),a1
+         dbra     d3,romscan
+rombad   moveq    #-19,d0
          rts
 
 ; A0=sysvars. Directory lists point at the +$18 access-layer link.
@@ -1301,8 +1340,13 @@ chstal moveq   #-13,d0
 ; BASIC control entry. SMS.XTOP runs the continuation in supervisor mode
 ; until RTS, then restores the caller via SMSQ/E. Keep this BSR frame on USP.
 rescall  movem.l  d1-d7/a0-a6,-(a7)
-         bsr      ressuper
-         movem.l  (a7)+,d1-d7/a0-a6
+         lea      romtx(pc),a2
+         tst.l    (a2)
+         beq.s    resxtop
+         moveq    #-19,d0                  ; optional BASIC HELLO uses SMS.XTOP
+         bra.s    resret
+resxtop  bsr      ressuper
+resret   movem.l  (a7)+,d1-d7/a0-a6
          tst.l    d0
          rts
 ressuper moveq    #$25,d0                   ; SMS.XTOP, SMSQ/E only
@@ -1383,6 +1427,7 @@ serial   move.l   a2,-(a7)
          tst.l    d0
          rts
 serdir   movem.l  d2-d7/a0-a6,-(a7)
+         bsr      romkick
          lea      state(pc),a5
          move.l   st_cdb(a5),a0
          move.l   4(a0),a4
@@ -1394,6 +1439,24 @@ serdir   movem.l  d2-d7/a0-a6,-(a7)
          jsr      (a4)
          movem.l  (a7)+,d2-d7/a0-a6
          tst.l    d0
+         rts
+
+; While the resident callback polls, the stock QDOS scheduler cannot run.
+; Service its UART directly, passing elapsed 50 Hz frames, including zero.
+romkick  move.l   a2,-(a7)
+         lea      romtx(pc),a2
+         tst.l    (a2)
+         beq.s    kickdone
+         movem.l  d0-d7/a0-a6,-(a7)
+         move.l   (a2),a0
+         moveq    #0,d3
+         move.w   $30(a6),d3
+         move.w   d3,d0
+         sub.w    4(a2),d3
+         move.w   d0,4(a2)
+         jsr      (a0)
+         movem.l  (a7)+,d0-d7/a0-a6
+kickdone move.l   (a7)+,a2
          rts
 
 ; Establish the session before the first file request. No application
@@ -1530,7 +1593,11 @@ sendbyte moveq    #0,d1
          suba.l   a2,a1
          move.l   a1,d2
          move.l   a2,a1
-         bsr      clock
+         lea      romtx(pc),a3
+         tst.l    (a3)
+         beq.s    sendtime
+         move.w   $30(a6),4(a3)            ; start a fresh legacy frame baseline
+sendtime bsr      clock
          move.l   d0,d6
          move.l   #r_polls,d5
 sendpart movem.l  d2-d7/a0-a6,-(a7)
@@ -1749,13 +1816,17 @@ tcpbase  ds.b     24
          dc.l     0                        ; +28 shared state pointer
 rxtries  dc.l     0                        ; bounded polling if RTC stops
 cleanerr dc.l     0                        ; separate rollback/removal failure
+romtx    dc.l     0                        ; validated ROM serial task, or zero
+         dc.w     0                        ; last SV.POLLM sample
+romname  dc.w     5
+         dc.b     'SER2H',0
 sername  dc.w     7
          dc.b     'SER2IDR',0
 request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 1.1.0  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 1.1.1  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset
