@@ -35,9 +35,8 @@ with nonblocking direct serial dispatch, table CRC, bounded polling and failed
 link blocking. Source tests and cross-assembled 68000 instruction emulation
 pass. The user subsequently reported the first resident HELLO hardware pass:
 result 0 and successes 1, following installation 0/15/8. A repeated call also
-passed (successes 2, link blocked 0, flags 15, unchanged serial ID/CDB). See
-`RESIDENT_HELLO.md`. Application file
-and socket operations remain unimplemented on the QL side.
+passed (successes 2, link blocked 0, flags 15, unchanged serial ID/CDB).
+At this milestone, application file and socket operations were still pending.
 
 1. Define the shared wire contract before editing the two driver transports.
    Use TCP framing as the starting point. Reserve separate file and socket

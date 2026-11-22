@@ -17,13 +17,10 @@ TCP reset must leave SNL file handles intact.
 excluded from Git by `/components/` in `.gitignore`. The new combined driver
 will have its own source outside `components/`; these references are not part
 of the published source tree.
-All development belongs in this project. Do not modify either original project:
+Make changes in this project and treat the original `snldriver` and
+`qltcpip` checkouts as references.
 
-- `/path/to/checkouts/snldriver`
-- `/path/to/checkouts/qltcpip`
-
-The supplied Linux paths identify the corresponding projects on that machine.
-The copies here were taken from the available macOS checkouts. The manifest
+The local reference copies came from macOS checkouts. The manifest
 records their Git revisions and SHA-256 hashes of the actual copied files,
 including any working-tree changes present at copy time. Each component retains
 its license and notices. No user drive contents, private configurations, Git
@@ -57,13 +54,8 @@ crash cause remains unconfirmed. Removal also passed with flags, serial ID
 and CDB all zero. Reinstallation
 of the same image after removal passed with result 0, flags 15 and stage 8.
 A redundant CALL while already installed also passed, leaving the serial
-identity and OPEN counters unchanged. The next step is resident direct serial
-dispatch and application operations. Version 0.1.2 now adds a guarded resident
-HELLO test using direct serial dispatch; its source tests and cross-assembled
-68000 emulator checks pass. The first QIMSI resident HELLO also passed with
-result 0 and successes 1. A second call passed with successes 2, link blocked 0,
-flags 15 and unchanged serial ID/CDB; see
-[the resident HELLO instructions](RESIDENT_HELLO.md).
+identity and OPEN counters unchanged. Version 0.1.2 passed repeated resident HELLO calls on
+QIMSI Gold using direct serial dispatch over the same installed channel.
 
 Version 0.1.3 adds read-only SNL file operations over the resident transport.
 The assembled driver passed the local 68000 audit against the Python daemon.
