@@ -1,4 +1,4 @@
-; SNLTCP Driver 1.1.2 -- Stock QDOS SBYTES compatibility.
+; SNLTCP Driver 1.1.3 -- Short header reads and bare-root opens.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
@@ -674,7 +674,10 @@ fileopen cmpi.b   #$FF,$1C(a0)
          bne      fileni
 fnamed   equ      *
          tst.w    $32(a0)
-         beq      fileni
+         bne.s    fname
+         cmpi.b   #1,$1C(a0)               ; ordinary/shared root opens are DIR
+         bhi      fileni
+         move.b   #4,$1C(a0)
 fname    move.w   $32(a0),d2
          cmpi.w   #36,d2
          bhi      fileni
@@ -1178,8 +1181,6 @@ fmxb     move.b   (a2)+,(a3)+
 
 fheader  moveq    #0,d6
          move.w   d2,d6
-         cmpi.w   #14,d6
-         bcs.s    fhdshort
          cmpi.w   #64,d6
          bls.s    fhsize
          moveq    #64,d6
@@ -1190,6 +1191,7 @@ fhsize   moveq    #5,d0
          bne      filebad
          lea      8(a2),a2
          move.l   d6,d1
+         beq.s    fmetaok                  ; a zero-length read copies nothing
          bra.s    fmetacp
 fmedium  moveq    #9,d0
          bsr      fhandle
@@ -1202,7 +1204,7 @@ fmedium  moveq    #9,d0
 fmetacp  subq.w   #1,d6
 fmetaby  move.b   (a2)+,(a1)+
          dbra     d6,fmetaby
-         moveq    #0,d0
+fmetaok  moveq    #0,d0
          rts
 fhdshort moveq    #-18,d0
          rts
@@ -1829,7 +1831,7 @@ request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 1.1.2  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 1.1.3  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset

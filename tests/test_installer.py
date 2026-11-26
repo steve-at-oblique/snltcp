@@ -140,6 +140,8 @@ class InstallerTests(unittest.TestCase):
                     cpu.reg['a0'] = 0x8000
                     cpu.store(0x8000, len(name), 2)
                     cpu.mem[0x8002:0x8002 + len(name)] = name
+                    if entry == 'snlopen':
+                        cpu.store(0x801c, 2, 1)  # bare-root create is rejected locally
                     before = dict(cpu.reg)
                     cpu.store(cpu.symbols['state'] + 17, 128 if busy else 0, 1)
                     self.assertEqual(cpu.run(entry), -1 if busy else (-12 if entry == 'tcpopen' else -19))
@@ -166,7 +168,7 @@ class InstallerTests(unittest.TestCase):
         banner = cpu.symbols['banner']
         size = cpu.load(banner, 2)
         self.assertEqual(bytes(cpu.mem[banner + 2:banner + 2 + size]),
-                         b'SNLTCP Driver 1.1.2  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
+                         b'SNLTCP Driver 1.1.3  BSD 2-clause\nCopyright 2026 Steve Jennen\n')
         before = dict(cpu.reg)
         self.assertEqual(cpu.run('boot'), 0)
         for register, value in before.items():

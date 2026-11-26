@@ -1,6 +1,6 @@
 # SNLTCP
 
-SNLTCP 1.1.2 combines host file access and TCP networking over one serial
+SNLTCP 1.1.3 combines host file access and TCP networking over one serial
 link. The resident driver supports QIMSI Gold USB with SMSQ/E (`SER2IDR`)
 and stock QDOS on a 128K QL (`SER2H`). The host daemon needs Python 3.10 or
 newer and pyserial.
@@ -25,7 +25,7 @@ newer and pyserial.
 
 ## Install the QL driver
 
-1. Transfer the [SNLTCP 1.1.2 release binary](bin/snltcp) and the [SuperBASIC loader](tools/install_bas)
+1. Transfer the [SNLTCP 1.1.3 release binary](bin/snltcp) and the [SuperBASIC loader](tools/install_bas)
    to a drive the QL can already use, such as `WIN1_`.
 2. Boot SMSQ/E with earlier SNL and TCP drivers disabled. At the SuperBASIC
    prompt, load and run the loader, adjusting the drive name as needed.
@@ -38,7 +38,7 @@ newer and pyserial.
 3. When prompted for the driver filename, enter `WIN1_snltcp` or the name you
    used when transferring the binary. The loader reserves resident memory,
    loads the binary, and calls its entry point. Check for
-   `SNLTCP Driver 1.1.2` and `Install result: 0`.
+   `SNLTCP Driver 1.1.3` and `Install result: 0`.
 
 On stock QDOS, boot with earlier serial drivers disabled. Set the baud
 rate and load the binary directly. This example assumes the binary is on
@@ -46,7 +46,7 @@ rate and load the binary directly. This example assumes the binary is on
 
 ```basic
 BAUD 9600
-p=RESPR(14074)
+p=RESPR(14084)
 LBYTES MDV1_snltcp,p
 CALL p
 ```

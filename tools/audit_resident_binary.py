@@ -23,10 +23,12 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory, stock_qdos=False):
-        self.multi_socket = any(b'SNLTCP Driver ' + version + b' ' in binary
+        self.short_headers_and_root_opens = b'SNLTCP Driver 1.1.3 ' in binary
+        self.multi_socket = self.short_headers_and_root_opens or any(b'SNLTCP Driver ' + version + b' ' in binary
                                 for version in (b'1.1.0', b'1.1.1', b'1.1.2'))
         self.stock_qdos = stock_qdos
-        self.stock_fixed_header = stock_qdos and b'SNLTCP Driver 1.1.2 ' in binary
+        self.stock_fixed_header = stock_qdos and (
+            self.short_headers_and_root_opens or b'SNLTCP Driver 1.1.2 ' in binary)
         self.rom_kicks = 0
         self.lazy_start = self.multi_socket or any(b'SNLTCP Driver ' + version + b' ' in binary
                               for version in (b'0.1.12', b'1.0.0', b'1.0.1'))
@@ -288,6 +290,9 @@ class Audit:
         assert bytes(self.u.mem_read(buffer + 16, 10)) == b'sample_bin'
         self.run(close, 0, supervisor=True)
 
+        if self.short_headers_and_root_opens:
+            self.check_root_opens(io, op, close, cdb, pdb, buffer)
+
         payload = bytes(range(256)) * 257
         (self.directory / 'sample_bin').write_bytes(payload)
         self.write('a1', pdb)
@@ -295,11 +300,19 @@ class Audit:
         self.u.mem_write(cdb + 0x32, b'\x00\x0asample_bin')
         self.u.mem_write(pdb + 0x22, b'\x01')
         self.run(op, 0, supervisor=True)
-        self.write('a1', buffer)
-        self.write('d0', 0x47)
-        self.write('d2', 14)
-        self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
-        assert self.read('d1') == 14 and self.load(buffer) == len(payload)
+        counts = (0, 1, 4, 13, 14, 63, 64, 65, 65535) if self.short_headers_and_root_opens else (14,)
+        for count in counts:
+            self.u.mem_write(buffer, b'Z' * 65)
+            self.write('a1', buffer)
+            self.write('d0', 0x47)
+            self.write('d2', count)
+            self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+            copied = min(count, 64)
+            assert self.read('d1') == copied
+            assert self.read('a1') == buffer + copied
+            assert self.frames[-1].operation == 5
+            session = next(iter(self.backend.files.sessions.values()))
+            assert bytes(self.u.mem_read(buffer, 65)) == session.read_header()[:copied] + b'Z' * (65 - copied)
         self.write('a1', buffer)
         self.write('d0', 0x48)
         self.write('d2', len(payload))
@@ -309,6 +322,40 @@ class Audit:
         self.run(close, 0, supervisor=True)
         assert not self.backend.files.sessions
         print('PASS: directory listing, medium info, file header, and >64 KiB LOAD')
+
+    def check_root_opens(self, io, op, close, cdb, pdb, buffer):
+        def open_root(mode, expected):
+            self.write('a1', pdb)
+            self.u.mem_write(cdb + 0x1c, bytes([mode]))
+            self.u.mem_write(cdb + 0x32, b'\x00\x00')
+            self.run(op, expected, supervisor=True)
+
+        names = set()
+        for mode in (0, 1):
+            open_root(mode, 0)
+            frame = self.frames[-1]
+            assert (frame.service, frame.operation, frame.payload) == (1, 1, b'\x01\x04\x00')
+            assert bytes(self.u.mem_read(cdb + 0x1c, 1)) == b'\x04'
+            assert bytes(self.u.mem_read(cdb + 0x78, 1)) == b'\x04'
+            name = bytes(self.u.mem_read(cdb + 0x32, 14))
+            assert name.startswith(b'\x00\x0c.SNL') and name not in names
+            names.add(name)
+            self.write('a1', buffer)
+            self.write('d0', 0x48)
+            self.write('d2', 64)
+            self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+            assert bytes(self.u.mem_read(buffer + 16, 10)) == b'sample_bin'
+            self.write('d0', 5)
+            self.write('d1', ord('x'))
+            self.run(io, -20, supervisor=True)
+            self.run(close, 0, supervisor=True)
+
+        before = len(self.frames)
+        for mode, error in ((2, -19), (3, -19), (255, -12)):
+            open_root(mode, error)
+        assert len(self.frames) == before
+        assert not self.backend.files.sessions
+        print('PASS: ordinary/shared root directory opens and root mutation rejection')
 
     def check_copy_destination(self):
         link = self.load(self.sysvars + 0x48)
