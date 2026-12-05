@@ -173,6 +173,29 @@ Driver 1.1.1 adds the stock QDOS `SER2H` path. On a stock 128K QL, QLTerm
 to SuperBASIC and `DIR SNL4_` succeeded. After switching back, Telehack
 answered `help` on the same connection. The test ran without Toolkit II.
 
+### SNL throughput on QIMSI Gold / SMSQ/E
+
+User-reported timings for 20 × 256 KiB (5 MiB) in each direction.
+
+| Driver | Write seconds | Write KiB/s | Read seconds | Read KiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| Standalone SNL 2.41 | 39 | 131.28 | 60 | 85.33 |
+| SNLTCP 1.1.3 | 73 | 70.14 | 103 | 49.71 |
+| SNLTCP 1.1.4 candidate | 53 | 96.60 | 87 | 58.85 |
+| SNLTCP 1.1.5 candidate | 42 | 121.90 | 64 | 80.00 |
+
+The 1.1.3 run repeated at 73 seconds write and 103 seconds read after updating
+the daemon to batch serial reads. The 1.1.4 candidate uses
+[storage frames without CRC](WIRE.md#frames). Compared with that 1.1.3 rerun,
+write throughput rose 37.7% and read throughput rose 18.4%. The candidate
+still took 14 seconds longer to write and 27 seconds longer to read than
+standalone SNL 2.41.
+
+The 1.1.5 candidate transfers counted raw storage payloads and receives file
+read data directly into the cache. Compared with 1.1.4, write throughput rose
+26.2% and read throughput rose 35.9%. The remaining gap to standalone SNL 2.41
+was 3 seconds for writes and 4 seconds for reads.
+
 ## Host test tools
 
 For binary framed stdin/stdout development without pyserial:

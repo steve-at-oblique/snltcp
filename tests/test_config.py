@@ -60,7 +60,7 @@ class ConfigTests(unittest.TestCase):
         serial.Serial.assert_called_once_with(port='/dev/ttyACM0', baudrate=9600,
                                               bytesize=8, parity='N', stopbits=2,
                                               rtscts=False, xonxoff=False, dsrdtr=False,
-                                              timeout=None, write_timeout=10)
+                                              timeout=0.5, write_timeout=10)
 
     def test_bad_config_rejected_before_serial_open(self):
         for change in [dict(baud_rate=True), dict(baud_rate=0), dict(stop_bits=True),

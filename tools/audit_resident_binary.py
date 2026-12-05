@@ -23,7 +23,9 @@ from unicorn import m68k_const as reg
 
 class Audit:
     def __init__(self, binary, directory, stock_qdos=False):
-        self.short_headers_and_root_opens = b'SNLTCP Driver 1.1.3 ' in binary
+        self.raw_storage = b'SNLTCP Driver 1.1.5 ' in binary
+        self.storage_without_crc = self.raw_storage or b'SNLTCP Driver 1.1.4 ' in binary
+        self.short_headers_and_root_opens = self.storage_without_crc or b'SNLTCP Driver 1.1.3 ' in binary
         self.multi_socket = self.short_headers_and_root_opens or any(b'SNLTCP Driver ' + version + b' ' in binary
                                 for version in (b'1.1.0', b'1.1.1', b'1.1.2'))
         self.stock_qdos = stock_qdos
@@ -70,6 +72,8 @@ class Audit:
         self.clock, self.offline, self.super_return = 0, False, None
         self.clock_frozen = False
         self.serial_reads = 0
+        self.receive_targets = []
+        self.truncate_reply = None
         self.tcp_cdbs = set()
         self.u.hook_add(UC_HOOK_CODE, self.code)
         self.u.hook_add(UC_HOOK_INTR, self.trap)
@@ -108,16 +112,21 @@ class Audit:
             count = min(3, wanted)
             chunk = bytes(self.u.mem_read(self.read('a1'), count))
             for frame in self.decoder.feed(chunk):
+                assert frame.crc == (frame.service != 1 or not self.storage_without_crc), frame
+                assert frame.raw == (frame.service == 1 and self.raw_storage), frame
                 self.frames.append(frame)
                 if not self.offline:
-                    self.queue.extend(encode(self.backend.dispatch(frame)))
+                    wire = encode(self.backend.dispatch(frame))
+                    self.queue.extend(wire[:self.truncate_reply])
+                    self.truncate_reply = None
             result, value = (0 if count == wanted else -1), count
         elif operation == 3:
             self.serial_reads += 1
             wanted = self.read('d2') & 65535
-            assert wanted == 128
+            assert 1 <= wanted <= 128 if self.raw_storage else wanted == 128
             count = min(wanted, len(self.queue), 37)
             if count:
+                self.receive_targets.append(self.read('a1'))
                 self.u.mem_write(self.read('a1'), bytes(self.queue.popleft() for _ in range(count)))
             result, value = (0 if count == wanted else -1), count
         elif operation == 1:
@@ -257,6 +266,14 @@ class Audit:
         self.u.mem_write(cdb + 0x32, b'\x00\x0asample_bin')
         self.run(op, 0, supervisor=True)
         self.run(40, -9)
+        if self.storage_without_crc:
+            sequence = (self.frames[-1].sequence + 1) & 0xffff
+            legacy = encode(Frame(1, 0x82, sequence, 2, b'!'))
+            storage = encode(Frame(1, 0x82, sequence, 2, b'!', crc=False))
+            self.queue.extend(legacy + storage[:-1] + b'\0\0~')
+            if self.raw_storage:
+                self.queue.extend(encode(Frame(1, 0x82, sequence - 1, 2, b'~\x04\xa2}~',
+                                               crc=False, raw=True)))
         self.write('a1', 0x3a000)
         self.write('d0', 3)
         self.write('d2', len(payload) + 1)
@@ -264,10 +281,37 @@ class Audit:
         assert self.read('d1') == len(payload)
         assert self.read('a1') == 0x3a000 + len(payload)
         assert bytes(self.u.mem_read(0x3a000, len(payload))) == payload
+        if self.raw_storage:
+            # A serial call lands in the published cache's payload area.
+            assert any(bytes(self.u.mem_read(address - 8, 11)) ==
+                       bytes.fromhex('00000200 0003 0200') + b'end'
+                       for address in self.receive_targets)
         self.run(close, 0, supervisor=True)
         assert not self.backend.files.sessions
         assert [f.operation for f in self.frames[frames_before:] if f.service == 1] == [1, 1, 2, 2, 4]
         print('PASS: missing file, OPEN, multi-frame READ/EOF, removal guard, CLOSE')
+        if self.raw_storage:
+            self.write('a1', pdb)
+            self.run(op, 0, supervisor=True)
+            self.truncate_reply = 20
+            destination = 0x3a001
+            self.u.mem_write(destination - 1, b'Z' * 514)
+            self.write('a1', destination)
+            self.write('d0', 0x48)
+            self.write('d2', 512)
+            self.run(io, -13, outputs=('d1',), supervisor=True)
+            assert self.read('d1') == 0
+            assert bytes(self.u.mem_read(destination - 1, 514)) == b'Z' * 514
+            self.run(close, -13, supervisor=True)
+            self.write('a1', pdb)
+            self.run(op, 0, supervisor=True)
+            self.write('a1', destination)
+            self.write('d0', 0x48)
+            self.write('d2', 512)
+            self.run(io, 0, outputs=('a1', 'd1'), supervisor=True)
+            assert bytes(self.u.mem_read(destination - 1, 514)) == b'Z' + payload[:512] + b'Z'
+            self.run(close, 0, supervisor=True)
+            print('PASS: truncated raw READ leaves caller untouched; fresh OPEN and odd-address LOAD recover')
 
     def check_directory(self):
         link = self.load(self.sysvars + 0x48)
@@ -748,6 +792,13 @@ class Audit:
             seq = (self.frames[-1].sequence + 1) & 0xffff
             for service, sequence in ((1, seq), (2, (seq - 1) & 0xffff)):
                 self.queue.extend(encode(Frame(service, 0x82, sequence, 0, b'!')))
+            if self.storage_without_crc:
+                self.queue.extend(encode(Frame(1, 0x82, seq, 0, b'!', crc=False)))
+            if self.raw_storage:
+                self.queue.extend(encode(Frame(1, 0x82, seq, 0, b'~\x7d~',
+                                               crc=False, raw=True)))
+            bad_crc = encode(Frame(2, 0x82, seq, 0, b'invalid')).replace(b'invalid', b'Invalid')
+            self.queue.extend(bad_crc)
             assert read_byte(channels[0]) == ord('a')
 
             self.write('a0', cdb)

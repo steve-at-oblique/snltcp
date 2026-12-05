@@ -1,33 +1,48 @@
-# SNLTCP wire protocol v2 — first host milestone
-
-This is the contract for the new combined driver. Neither original standalone
-driver speaks it. The Python host implementation is executable; QL assembly
-implementation and hardware validation are still pending.
+# SNLTCP wire protocol
 
 ## Frames
 
-Every frame begins and ends with `7E`. Escape bytes in the entire body including
-CRC: `7E` becomes `7D 5E`; `7D` becomes `7D 5D`. Other escaped values are invalid.
-Fields before escaping, in order:
+Every frame begins and ends with `7E`. Throughout the body, `7E` becomes
+`7D 5E` and `7D` becomes `7D 5D`. Other escaped values are invalid. The fields
+appear in this order before escaping.
 
 | Field | Bytes | Meaning |
 | --- | ---: | --- |
-| Version | 1 | Always 2 |
-| Service | 1 | 0 link, 1 files, 2 sockets |
+| Version | 1 | 2 for CRC-protected frames, 3 for escaped storage, 4 for raw storage |
+| Service | 1 | Version 2 uses 0 link, 1 legacy files, 2 sockets. Version 3 uses A1 files. Version 4 uses A2 files. |
 | Operation | 1 | Request 00–7F; reply is request operation OR 80 |
 | Sequence | 2 | Unsigned request identifier, echoed by reply |
 | Status | 1 | Request must be zero; reply status below |
 | Payload length | 2 | 0–520 bytes |
 | Payload | length | Operation-specific binary data |
-| CRC | 2 | CRC-16/CCITT, polynomial 1021, initial FFFF, no final XOR |
+| CRC | 2 for version 2 | CRC-16/CCITT, polynomial 1021, initial FFFF, no final XOR |
 
 All multibyte integers, including CRC, are big endian. CRC covers the unescaped
 header and payload, excludes delimiters and CRC itself. Appending the CRC yields
-a zero CRC remainder. Maximum unescaped body is 530 bytes, maximum escaped frame
-is 1062 bytes including delimiters.
+a zero CRC remainder. The largest body is 530 bytes before escaping, with a
+1062-byte maximum frame buffer including delimiters.
 
-Corrupt, truncated, oversize, wrong-version, or invalid-escape frames are ignored;
-the next delimiter starts recovery. Reply frames and nonzero-status requests
+The 1.1.4 resident sends all file requests with the `03 A1` header and expects
+the same header on the reply. Those frames end immediately after the declared
+payload. Length, escaping, service, operation and sequence checks still apply.
+This format requires the updated daemon. The daemon also accepts `02 01` file
+requests from earlier drivers and replies with a version 2 CRC frame.
+
+The 1.1.5 resident uses `04 A2` for file requests and replies. The opening
+and closing `7E` delimiters surround only the escaped eight-byte header.
+Exactly the declared number of raw payload bytes follow the closing header
+delimiter. There is no payload terminator or CRC. A zero-length payload ends
+at the closing header delimiter. The next packet starts with a new delimiter.
+TCP and link control continue to use version 2 framing.
+
+The physical serial daemon drops an incomplete raw payload after a half-second
+read returns no bytes. It keeps partial escaped frames across idle gaps.
+The resident receives matching file READ payloads into an unpublished cache
+slot and publishes the slot only after the full reply passes its length and
+status checks.
+
+Frames with a failed CRC, incorrect length, unknown version, or invalid escape
+are ignored. The next delimiter starts recovery. Reply frames and nonzero-status requests
 received by the host are ignored. A valid request with an unknown service or
 malformed operation receives BAD_REQUEST. No unsolicited data is sent.
 
@@ -51,8 +66,8 @@ not recover an uncertain exchange. The epoch is not carried on every operation;
 the QL driver must enforce session invalidation. It sends link RESET before
 the first file or socket operation and when renegotiating a lost session.
 
-No numeric timeout has been hardware-qualified. Serial reads on the host block;
-disconnect/EOF or output failure triggers backend cleanup. DNS resolution and
+No numeric timeout has been hardware-qualified. Serial disconnect, stream EOF,
+or output failure triggers backend cleanup. DNS resolution and
 socket connect may block the one outstanding transaction (connect timeout is
 10 seconds, but system DNS may exceed it). Normal socket READ/WRITE poll without
 waiting. There is no scheduling for simultaneous applications in this milestone.

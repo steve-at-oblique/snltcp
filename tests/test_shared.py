@@ -7,9 +7,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, call
 
 from host.dispatcher import Dispatcher, OK, PENDING, EOF, BAD_REQUEST, QDOS_ERROR, serve
-from host.wire import Decoder, Frame, encode
+from host.wire import Decoder, Frame, encode, read_serial_chunk
 
 
 class FragmentedPort:
@@ -156,8 +157,75 @@ class SharedTests(unittest.TestCase):
             serve(port, self.backend)
         self.assertEqual(self.backend.files.sessions, {})
 
+    def test_serial_reads_batch_queued_bytes_without_waiting_for_a_full_batch(self):
+        request = encode(Frame(0, 0, 7))
+        # The first byte wakes an idle read. A later read contains both the
+        # rest of that frame and the whole next frame.
+        queued = request[1:] + encode(Frame(0, 0, 8))
+        port = Mock()
+        port.read.side_effect = [request[:1], queued, b'']
+        with unittest.mock.patch.object(type(port), 'in_waiting',
+                                        new_callable=unittest.mock.PropertyMock, create=True) as waiting:
+            waiting.side_effect = [0, len(queued), 0]
+            port.write.side_effect = len
+            serve(port, self.backend, read_chunk=read_serial_chunk)
+        self.assertEqual(port.read.call_args_list, [call(1), call(len(queued)), call(1)])
+        decoder = Decoder()
+        replies = [frame for write in port.write.call_args_list
+                   for frame in decoder.feed(write.args[0])]
+        self.assertEqual([(reply.sequence, reply.status) for reply in replies],
+                         [(7, OK), (8, OK)])
+
 
 class FramingTests(unittest.TestCase):
+    def test_raw_storage_uses_counted_bytes_across_chunks_and_services(self):
+        hello = Frame(0, 0, 1)
+        close = Frame(1, 0x84, 0x7e7d, crc=False, raw=True)
+        raw_payload = encode(hello) + bytes(range(256)) + b'~}'
+        read = Frame(1, 0x82, 0x7d7e, payload=raw_payload, crc=False, raw=True)
+        packet = encode(read)
+        self.assertEqual(packet[:packet.index(b'~', 1) + 1],
+                         b'~\x04\xa2\x82}]}^\0' + len(raw_payload).to_bytes(2, 'big') + b'~')
+        self.assertTrue(packet.endswith(raw_payload))
+        wire = encode(hello) + packet + encode(close) + encode(hello)
+        for chunk_size in (1, 3, 128, len(wire)):
+            decoder = Decoder()
+            frames = [frame for offset in range(0, len(wire), chunk_size)
+                      for frame in decoder.feed(wire[offset:offset + chunk_size])]
+            self.assertEqual(frames, [hello, read, close, hello])
+
+    def test_raw_idle_discards_incomplete_payload_and_leaves_framed_traffic(self):
+        raw = Frame(1, 3, 7, payload=b'~}XYZ', crc=False, raw=True)
+        reset = Frame(0, 1, 8)
+        decoder = Decoder()
+        self.assertEqual(decoder.feed(encode(raw)[:-1]), [])
+        decoder.expire_raw()
+        packet = encode(reset)
+        self.assertEqual(decoder.feed(packet[:4]), [])
+        decoder.expire_raw()
+        self.assertEqual(decoder.feed(packet[4:]), [reset])
+
+    def test_storage_has_no_crc_and_legacy_frames_still_require_it(self):
+        storage = Frame(1, 3, 1, payload=b'\x7d\x7e', crc=False)
+        packet = bytes.fromhex('7e 03 a1 03 0001 00 0002 7d5d 7d5e 7e')
+        self.assertEqual(encode(storage), packet)
+        decoder = Decoder()
+        self.assertEqual(decoder.feed(packet[:10]), [])
+        self.assertEqual(decoder.feed(packet[10:]), [storage])
+        self.assertEqual(decoder.feed(packet[:-1] + b'\0\0~'), [])
+
+        for service in (0, 1, 2):
+            with self.subTest(service=service):
+                protected = Frame(service, 3, 1, payload=b'data')
+                wire = encode(protected)
+                self.assertEqual(decoder.feed(wire), [protected])
+                self.assertEqual(decoder.feed(wire.replace(b'data', b'Data')), [])
+                self.assertEqual(decoder.feed(wire.replace(b'\x02' + bytes([service]),
+                                                          b'\x03' + bytes([service]), 1)), [])
+        for service in (0, 2):
+            with self.assertRaises(ValueError):
+                encode(Frame(service, 0, 1, crc=False))
+
     def test_bytewise_maximum_frame_and_recovery(self):
         frame = Frame(1, 3, 65535, payload=(bytes(range(256)) * 3)[:520])
         decoder = Decoder()

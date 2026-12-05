@@ -1,6 +1,6 @@
 # SNLTCP
 
-SNLTCP 1.1.3 combines host file access and TCP networking over one serial
+SNLTCP 1.1.5 combines host file access and TCP networking over one serial
 link. The resident driver supports QIMSI Gold USB with SMSQ/E (`SER2IDR`)
 and stock QDOS on a 128K QL (`SER2H`). The host daemon needs Python 3.10 or
 newer and pyserial.
@@ -20,12 +20,13 @@ newer and pyserial.
 - Interleave SNL and TCP operations on the same serial link. The driver
   retains back-to-back frames and matches replies by service, operation,
   and sequence.
+- Transfer SNL file data in raw blocks. TCP and link control use CRC-16.
 - On QIMSI, a large SNL file copy ran while QLTerm exchanged text in both
   directions and QLBrowser loaded HTTPS pages.
 
 ## Install the QL driver
 
-1. Transfer the [SNLTCP 1.1.3 release binary](bin/snltcp) and the [SuperBASIC loader](tools/install_bas)
+1. Transfer the [SNLTCP 1.1.5 binary](bin/snltcp) and the [SuperBASIC loader](tools/install_bas)
    to a drive the QL can already use, such as `WIN1_`.
 2. Boot SMSQ/E with earlier SNL and TCP drivers disabled. At the SuperBASIC
    prompt, load and run the loader, adjusting the drive name as needed.
@@ -38,7 +39,7 @@ newer and pyserial.
 3. When prompted for the driver filename, enter `WIN1_snltcp` or the name you
    used when transferring the binary. The loader reserves resident memory,
    loads the binary, and calls its entry point. Check for
-   `SNLTCP Driver 1.1.3` and `Install result: 0`.
+   `SNLTCP Driver 1.1.5` and `Install result: 0`.
 
 On stock QDOS, boot with earlier serial drivers disabled. Set the baud
 rate and load the binary directly. This example assumes the binary is on
@@ -46,7 +47,7 @@ rate and load the binary directly. This example assumes the binary is on
 
 ```basic
 BAUD 9600
-p=RESPR(14084)
+p=RESPR(14638)
 LBYTES MDV1_snltcp,p
 CALL p
 ```
@@ -61,7 +62,7 @@ operation establishes the session once the daemon is running.
 ## Install and configure the host daemon
 
 Run these commands from the SNLTCP source directory on the computer attached
-to the QL's serial link.
+to the QL's serial link. The 1.1.5 resident needs the updated daemon for SNL.
 
 ```sh
 python3 -m venv .venv

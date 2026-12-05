@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from .wire import RAW_IDLE_SECONDS
 
 def load_config(path):
     path = Path(path).resolve()
@@ -63,4 +64,4 @@ def serial_settings(config):
     return dict(port=config['serial_port'], baudrate=config['baud_rate'],
                 stopbits=config['stop_bits'], rtscts=config['rtscts'],
                 bytesize=8, parity='N', xonxoff=False, dsrdtr=False,
-                timeout=None, write_timeout=10)
+                timeout=RAW_IDLE_SECONDS, write_timeout=10)

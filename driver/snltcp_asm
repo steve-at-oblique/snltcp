@@ -1,4 +1,4 @@
-; SNLTCP Driver 1.1.3 -- Short header reads and bare-root opens.
+; SNLTCP Driver 1.1.5 -- Raw SNL storage transfers.
 ; SPDX-License-Identifier: BSD-2-Clause
 ; Copyright 2026 Steve Jennen; see LICENSE for terms.
 ; Talent/Quanta 2.02, QIMSI Gold USB / SMSQ/E, 68000 instruction set.
@@ -8,6 +8,7 @@
 
 c_size   equ      524
 r_batch  equ      128
+s_wire   equ      $04A2                    ; version and service for raw storage
 r_wait   equ      3                       ; serial deadline in RTC seconds
 r_polls  equ      32768                   ; no-progress polls if RTC stalls
 
@@ -599,7 +600,7 @@ thandle  lea      request(pc),a2
          move.w   #4,6(a2)
          move.l   $70(a5),8(a2)
 tcpx     lea      request(pc),a2
-         move.b   #2,1(a2)
+         move.w   #$0202,(a2)
          bra      netx
 
 tparse   moveq    #0,d4
@@ -860,13 +861,37 @@ fchunk   bsr      fread
          bne      fresult
          sub.l    d2,d3
          add.l    d2,d7
-         subq.w   #1,d2
-fcopy    move.b   (a2)+,(a1)+
-         dbra     d2,fcopy
+         bsr      copyblk
          bra      freadall
 fdone    moveq    #0,d0
 fresult  move.l   d7,d1
          rts
+
+; Copy D2.W bytes from A2 to A1, advancing both. Only aligned longwords.
+copyblk  tst.w    d2
+         beq.s    cpyret
+         move.l   a1,d1
+         move.l   a2,d0
+         eor.l    d1,d0
+         btst     #0,d0
+         bne.s    cpybyte
+         btst     #0,d1
+         beq.s    cpylong
+         move.b   (a2)+,(a1)+
+         subq.w   #1,d2
+         beq.s    cpyret
+cpylong  move.w   d2,d0
+         lsr.w    #2,d0
+         beq.s    cpytail
+         subq.w   #1,d0
+cpylp    move.l   (a2)+,(a1)+
+         dbra     d0,cpylp
+cpytail  andi.w   #3,d2
+         beq.s    cpyret
+cpybyte  subq.w   #1,d2
+cpyblp   move.b   (a2)+,(a1)+
+         dbra     d2,cpyblp
+cpyret   rts
 ; Consume only through LF and retain unread bytes in the cache.
 fline    moveq    #0,d3
          move.w   d2,d3
@@ -969,12 +994,6 @@ fillok   move.l   $70(a5),(a4)
          move.b   5(a2),10(a4)
          tst.w    d2
          beq      feof
-         lea      8(a2),a3
-         lea      12(a4),a2
-         move.w   d2,d1
-         subq.w   #1,d1
-cfill    move.b   (a3)+,(a2)+
-         dbra     d1,cfill
          moveq    #0,d0
 cached   sub.l    d0,d2
          lea      12(a4),a2
@@ -1029,12 +1048,7 @@ fwsize   lea      request(pc),a2
          move.w   d2,6(a2)
          move.l   $70(a5),8(a2)
          move.l   $20(a5),12(a2)
-         lea      16(a2),a2
-         move.l   a1,a3
-         move.w   d6,d2
-         subq.w   #1,d2
-fwcopy   move.b   (a3)+,(a2)+
-         dbra     d2,fwcopy
+         move.l   a1,a3                     ; WRITE data follows handle and offset
          bsr      filex
          bne      fresult
          cmpi.w   #10,d4
@@ -1252,7 +1266,7 @@ fclfree  move.l   d0,d5
 
 ; Preserve operation state across the direct serial calls.
 filex    lea      request(pc),a2
-         move.b   #1,1(a2)
+         move.w   #s_wire,(a2)
 netx     movem.l  d1-d3/d5-d7/a0-a1/a3-a6,-(a7)
          moveq    #1,d7                     ; retry once only after explicit refusal
 netstart lea      control(pc),a1
@@ -1261,7 +1275,7 @@ netstart lea      control(pc),a1
          bne      fxreturn
          addq.w   #1,ct_seq(a1)
          lea      request(pc),a2
-         cmpi.b   #1,1(a2)
+         cmpi.w   #s_wire,(a2)
          bne.s    fxsend
          cmpi.b   #3,2(a2)
          beq.s    fclrca
@@ -1374,7 +1388,7 @@ resbody  move.l   a2,-(a7)
          bne      resdone
          addq.w   #1,ct_seq(a4)
          lea      request(pc),a2
-         clr.b    1(a2)
+         move.w   #$0200,(a2)
          clr.w    6(a2)
          clr.b    2(a2)                    ; HELLO only: never RESET a live session
          move.b   ct_seq(a4),3(a2)
@@ -1495,7 +1509,7 @@ ensready moveq    #0,d0
 
 linkinit move.l   st_serid(a5),a0
          lea      request(pc),a2
-         clr.b    1(a2)
+         move.w   #$0200,(a2)
          clr.w    6(a2)
          move.b   #1,2(a2)
          bsr      linkseq
@@ -1570,8 +1584,8 @@ check    cmpi.w   #18,d4
 checkbad moveq    #-13,d0
          rts
 
-; Encode one complete body with table CRC, then block-send the frame.
-; In A0=serial channel, A2=body, D4.W=8..528 body bytes (header+payload).
+; Send a framed storage header and raw payload, or a complete CRC frame.
+; A0=serial channel, A2=body, D4.W=8..528 bytes. A3=caller data for SNL WRITE.
 ; Out D0=status. Preserves D2-D7/A0-A6. Never retransmits a request.
 sendfrm  movem.l  d2-d7/a0-a6,-(a7)
          cmpi.w   #8,d4
@@ -1579,10 +1593,12 @@ sendfrm  movem.l  d2-d7/a0-a6,-(a7)
          cmpi.w   #528,d4
          bhi      sendbad
          lea      txbuf(pc),a1
-         lea      crctab(pc),a3
          move.b   #$7E,(a1)+
-         move.w   #$FFFF,d7
+         cmpi.w   #s_wire,(a2)
+         beq.s    sendfile
          subq.w   #1,d4
+         lea      crctab(pc),a3
+         move.w   #$FFFF,d7
 sendbyte moveq    #0,d1
          move.b   (a2)+,d1
          bsr      tablecrc
@@ -1594,7 +1610,22 @@ sendbyte moveq    #0,d1
          move.w   d7,d1
          bsr      putesc
          move.b   #$7E,(a1)+
-         lea      txbuf(pc),a2
+         bra.s    sendwire
+sendfile moveq    #7,d5
+sfhead   move.b   (a2)+,d1
+         bsr      putesc
+         dbra     d5,sfhead
+         move.b   #$7E,(a1)+
+         subq.w   #8,d4
+         cmpi.b   #3,-6(a2)
+         bne.s    sfbody
+         moveq    #8,d2                     ; raw WRITE handle and offset
+         bsr      copyblk
+         move.l   a3,a2
+         subq.w   #8,d4
+sfbody   move.w   d4,d2
+         bsr      copyblk
+sendwire lea      txbuf(pc),a2
          suba.l   a2,a1
          move.l   a1,d2
          move.l   a2,a1
@@ -1638,11 +1669,12 @@ sendbad  moveq    #-13,d0
 sendexit movem.l  (a7)+,d2-d7/a0-a6
          rts
 
-; Read one matching v2 reply. Keep unread bytes in the resident raw buffer.
-; Only refill once both offsets reach the end of the current batch.
+; Read one matching reply. Keep unread bytes in the resident raw buffer.
 ; In A0=serial channel. Out D0=status, A2=rxbuf, D4.W=body size sans CRC.
+; For SNL READ, A4 is the cache slot for an OK/EOF payload.
 ; Preserves D2-D3/D5-D7/A0-A1/A3-A6. Bounded whole-frame deadline.
 recvfrm  movem.l  d2-d3/d5-d7/a0-a1/a3-a6,-(a7)
+         move.l   a4,-(a7)
          lea      rxbuf(pc),a4
          lea      crctab(pc),a3
          moveq    #-1,d4
@@ -1678,9 +1710,19 @@ rxblock  lea      rxtries(pc),a1
          sub.l    d6,d0
          cmp.l    d7,d0
          bhs      rxfailed
-         lea      rawbuf(pc),a1
-         moveq    #0,d1
          move.l   #r_batch,d2
+         lea      request(pc),a1
+         cmpi.w   #s_wire,(a1)
+         bne.s    rxwant
+         moveq    #10,d2                    ; minimum wire length of a fresh header
+         tst.w    d4
+         bmi.s    rxwant
+         cmpi.w   #8,d4
+         bhi.s    rxwant
+         moveq    #9,d2                     ; decoded header bytes + closing flag
+         sub.w    d4,d2
+rxwant   lea      rawbuf(pc),a1
+         moveq    #0,d1
          moveq    #0,d3                     ; nonblocking; accept partial ERR.NC
          moveq    #3,d0                     ; IO.FSTRG
          movem.l  d2-d7/a0-a6,-(a7)
@@ -1690,7 +1732,7 @@ rxblock  lea      rxtries(pc),a1
          beq.s    rxcount
          cmpi.l   #-1,d0
          bne      rxexit
-rxcount  cmpi.l   #r_batch,d1
+rxcount  cmp.l    d2,d1
          bhi      rxfailed
          tst.l    d1
          beq.s    rxblock
@@ -1725,11 +1767,15 @@ store    cmpi.w   #530,d4
          bra      readraw
 discard  moveq    #-1,d4
          bra      readraw
-endflag  cmpi.w   #10,d4
+endflag  cmpi.w   #8,d4
          blt      newframe
          tst.b    d5
          bne      newframe
-         cmpi.b   #2,(a4)
+         lea      request(pc),a2
+         move.w   (a4),d0
+         cmpi.w   #s_wire,d0
+         beq      rxraw
+         cmp.w    (a2),d0                   ; require the request's framing
          bne      newframe
          move.w   6(a4),d0
          cmpi.w   #520,d0
@@ -1748,36 +1794,123 @@ rxcrc    moveq    #0,d1
          dbra     d3,rxcrc
          tst.w    d7
          movem.l  (a7)+,d7
-         bne.s    newframe
-         lea      request(pc),a2
-         move.b   1(a2),d0
-         cmp.b    1(a4),d0
-         bne.s    newframe
-         move.b   2(a2),d0
-         ori.b    #$80,d0
-         cmp.b    2(a4),d0
-         bne.s    newframe
-         move.b   3(a2),d0
-         cmp.b    3(a4),d0
-         bne.s    newframe
-         move.b   4(a2),d0
-         cmp.b    4(a4),d0
-         bne.s    newframe
-         lea      rawbuf(pc),a2
+         bne      newframe
+         subq.w   #2,d4
+         bsr      rxident
+         bne      newframe
+rxmatch  lea      rawbuf(pc),a2
          move.l   a5,d0
          sub.l    a2,d0
          lea      rawread(pc),a2
          move.w   d0,(a2)
          move.l   a4,a2
-         subq.w   #2,d4
          moveq    #0,d0
-         bra.s    rxexit
+         bra      rxexit
+
+; Only a matching READ reply with data status uses the selected cache.
+; Drain unrelated raw payloads by length before looking for another header.
+rxraw    cmpi.w   #8,d4
+         bne      newframe
+         moveq    #0,d3
+         move.w   6(a4),d3
+         cmpi.w   #520,d3
+         bhi      newframe
+         bsr      rxident
+         seq      d5
+         lea      8(a4),a2
+         tst.b    d5
+         beq.s    rxprefix
+         cmpi.b   #$82,2(a4)
+         bne.s    rxprefix
+         cmpi.w   #512,d3
+         bhi.s    rxprefix
+         tst.b    5(a4)
+         beq.s    rxcache
+         cmpi.b   #2,5(a4)
+         bne.s    rxprefix
+rxcache  move.l   (a7),a2
+         clr.l    (a2)                     ; unpublished until fread validates reply
+         lea      12(a2),a2
+
+; A fragmented or unsolicited header may share its final batch with payload.
+rxprefix move.l   a1,d2
+         sub.l    a5,d2
+         cmp.w    d3,d2
+         bls.s    rxclip
+         move.w   d3,d2
+rxclip   tst.w    d2
+         beq.s    rxleft
+         sub.w    d2,d3
+         move.l   a1,-(a7)
+         move.l   a2,a1
+         move.l   a5,a2
+         bsr      copyblk
+         move.l   a2,a5
+         move.l   a1,a2
+         move.l   (a7)+,a1
+rxleft   move.l   #r_polls,d4
+rxdata   tst.w    d3
+         beq.s    rxfinish
+         subq.l   #1,d4
+         beq      rxfailed
+         bsr      clock
+         sub.l    d6,d0
+         cmp.l    d7,d0
+         bhs      rxfailed
+         moveq    #0,d2
+         move.w   d3,d2
+         cmpi.w   #r_batch,d2
+         bls.s    rxio
+         move.l   #r_batch,d2
+rxio     movem.l  d2-d7/a0-a6,-(a7)
+         move.l   a2,a1
+         moveq    #0,d1
+         moveq    #0,d3
+         moveq    #3,d0
+         bsr      serial
+         movem.l  (a7)+,d2-d7/a0-a6
+         tst.l    d0
+         beq.s    rxdcount
+         cmpi.l   #-1,d0
+         bne      rxexit
+rxdcount cmp.l    d2,d1
+         bhi      rxfailed
+         adda.w   d1,a2
+         sub.w    d1,d3
+         bra      rxdata
+rxfinish tst.b    d5
+         beq.s    rxskip
+         move.w   6(a4),d4
+         addq.w   #8,d4
+         bra      rxmatch
+rxskip   moveq    #-1,d4                   ; next packet requires an opening flag
+         bra      readraw
+
+rxident  lea      request(pc),a2
+         move.w   (a2),d0
+         cmp.w    (a4),d0
+         bne.s    rxidret
+         move.b   2(a2),d0
+         ori.b    #$80,d0
+         cmp.b    2(a4),d0
+         bne.s    rxidret
+         move.b   3(a2),d0
+         cmp.b    3(a4),d0
+         bne.s    rxidret
+         move.b   4(a2),d0
+         cmp.b    4(a4),d0
+rxidret  rts
 newframe moveq    #0,d4
          moveq    #0,d5
          move.l   a4,a2
          bra      readraw
 rxfailed moveq    #-13,d0
-rxexit   movem.l  (a7)+,d2-d3/d5-d7/a0-a1/a3-a6
+rxexit   tst.l    d0
+         beq.s    rxret
+         lea      rawread(pc),a1
+         clr.l    (a1)                     ; failed frame consumed any buffered prefix
+rxret    addq.l   #4,a7
+         movem.l  (a7)+,d2-d3/d5-d7/a0-a1/a3-a6
          rts
 
 clock    movem.l  d1-d3/a0-a3,-(a7)
@@ -1831,7 +1964,7 @@ request  dc.b     $02,$00,$01,$53,$01,$00,$00,$00
          ds.b     512+8                   ; max WRITE data plus handle and offset
 livefile dc.w     0
 banner   dc.w     62
-         dc.b     'SNLTCP Driver 1.1.3  BSD 2-clause',10
+         dc.b     'SNLTCP Driver 1.1.5  BSD 2-clause',10
          dc.b     'Copyright 2026 Steve Jennen',10
 txbuf    ds.b     1062
 cnextsl  dc.w     0                        ; replacement offset

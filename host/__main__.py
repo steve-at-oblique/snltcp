@@ -6,6 +6,7 @@ import sys
 
 from .dispatcher import Dispatcher, serve
 from .config import load_config, serial_settings, validate
+from .wire import read_serial_chunk
 from . import __version__
 
 
@@ -82,7 +83,8 @@ def main(argv=None):
                 banner()
                 serve(port, Dispatcher(drives, channel_stats=log if config['channel_stats'] else None,
                                        require_reset=True),
-                      trace=log if config['trace'] else None)
+                      trace=log if config['trace'] else None, read_chunk=read_serial_chunk,
+                      serial_idle=True)
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError) as error:

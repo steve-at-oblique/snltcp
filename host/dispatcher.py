@@ -93,7 +93,8 @@ class Dispatcher:
             name = 'files' if service == 1 else 'sockets'
             self.statistics[name]['rejected'] += 1
             self.channel_stats(f'CHANNEL {name} REJECTED status={status}')
-        return Frame(service, op | 0x80, request.sequence, status, body)
+        return Frame(service, op | 0x80, request.sequence, status, body,
+                     crc=request.crc, raw=request.raw)
 
     def file_request(self, op, data):
         if op == 0 and not data:
@@ -193,11 +194,19 @@ class Dispatcher:
         raise ValueError('invalid socket operation or length')
 
 
-def serve(port, dispatcher, trace=None):
-    """Read blocking stream until EOF; caller owns the physical port."""
+def serve(port, dispatcher, trace=None, *, read_chunk=None, serial_idle=False):
+    """Serve a stream until EOF or serial disconnect; caller owns the port."""
     decoder = Decoder(on_error=trace)
+    if read_chunk is None:
+        read_chunk = lambda port: port.read(1)
     try:
-        while chunk := port.read(1):
+        while True:
+            chunk = read_chunk(port)
+            if not chunk:
+                if not serial_idle:
+                    break
+                decoder.expire_raw()
+                continue
             for request in decoder.feed(chunk):
                 if request.status or request.operation & 0x80:
                     if trace:
